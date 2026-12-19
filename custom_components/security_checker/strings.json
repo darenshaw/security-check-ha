@@ -1,0 +1,175 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Security Check for HA",
+        "description": "Do you want me to check your Home Assistant security?\n\nI'll look at accounts, logins, remote access, add-ons, updates and backups. Nothing changes unless you press a Fix button.",
+        "data": {
+          "check_now": "Yes, check my security"
+        }
+      },
+      "remote": {
+        "title": "How do you use Home Assistant away from home?",
+        "description": "Not everyone connects from outside, and that's fine. Your answer decides which router checks and walkthroughs you get.",
+        "data": {
+          "remote_access": "Remote access"
+        }
+      }
+    },
+    "abort": {
+      "not_now": "No problem. Add the integration again whenever you're ready.",
+      "single_instance_allowed": "Security Check for HA is already set up. Open Security Check in the sidebar."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Security Check for HA settings",
+        "data": {
+          "remote_access": "Remote access",
+          "recovery_allow_remote": "Allow the recovery page from outside my home network (not recommended)",
+          "notify_service": "Send security alerts to",
+          "alert_checks": "Alert me when a check turns red",
+          "alert_bans": "Alert me when an address is banned or there's a burst of wrong logins"
+        },
+        "data_description": {
+          "notify_service": "Pick your phone (the Home Assistant app). Choose Off for no alerts."
+        }
+      }
+    }
+  },
+  "selector": {
+    "remote_access": {
+      "options": {
+        "none": "I only use Home Assistant at home",
+        "nabu_casa": "Home Assistant Cloud (Nabu Casa)",
+        "homeway": "Homeway",
+        "vpn": "Tailscale, WireGuard or another VPN",
+        "router_port_forward": "Port forwarding on my router",
+        "reverse_proxy": "My own reverse proxy (NGINX, Caddy, Cloudflare...)"
+      }
+    },
+    "notify_service": {
+      "options": {
+        "none": "Off"
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "mfa": {
+        "name": "Two-factor authentication"
+      },
+      "admins": {
+        "name": "Admin accounts"
+      },
+      "tokens": {
+        "name": "Unused access tokens"
+      },
+      "login_ban": {
+        "name": "Login ban"
+      },
+      "recovery_key": {
+        "name": "Recovery key"
+      },
+      "trusted_networks": {
+        "name": "Password-less logins"
+      },
+      "remote_access": {
+        "name": "Router and remote access"
+      },
+      "external_url": {
+        "name": "HTTPS internet address"
+      },
+      "http_hardening": {
+        "name": "Web server settings"
+      },
+      "ipv6": {
+        "name": "IPv6 firewall"
+      },
+      "iot_network": {
+        "name": "IoT network"
+      },
+      "cloud_accounts": {
+        "name": "Cloud account 2FA"
+      },
+      "updates": {
+        "name": "Updates"
+      },
+      "addon_protection": {
+        "name": "Add-on protection mode"
+      },
+      "addon_ports": {
+        "name": "Add-on open ports"
+      },
+      "supervisor_health": {
+        "name": "System health"
+      },
+      "custom_code": {
+        "name": "Custom integrations"
+      },
+      "backups_automatic": {
+        "name": "Automatic backups"
+      },
+      "backups_encrypted": {
+        "name": "Backup encryption"
+      },
+      "plaintext_secrets": {
+        "name": "Plain-text passwords"
+      },
+      "allowlist_dirs": {
+        "name": "Folder access"
+      },
+      "ha_advisories": {
+        "name": "Home Assistant security advisories"
+      },
+      "library_vulns": {
+        "name": "Integration library vulnerabilities"
+      },
+      "integration_health": {
+        "name": "Custom integration maintenance"
+      }
+    },
+    "sensor": {
+      "score": {
+        "name": "Security score"
+      }
+    }
+  },
+  "issues": {
+    "auto_fix": {
+      "title": "Security: {title}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "{title}",
+            "description": "{summary}\n\n{details}\n\n{warning}\n\nPress Submit to fix this now."
+          }
+        },
+        "abort": {
+          "fixed": "Done. {message}",
+          "fix_failed": "The fix did not work: {error}",
+          "gone": "This problem is no longer reported.",
+          "manual_steps": "{summary}\n\n{details}\n\nHow to fix it:\n{steps}\n\nThe Security panel in the sidebar re-checks every 6 hours, or press Run checks there."
+        }
+      }
+    },
+    "guided_fix": {
+      "title": "Security: {title}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "{title}",
+            "description": "{summary}\n\n{details}\n\n{warning}\n\nPress Submit to fix this now."
+          }
+        },
+        "abort": {
+          "fixed": "Done. {message}",
+          "fix_failed": "The fix did not work: {error}",
+          "gone": "This problem is no longer reported.",
+          "manual_steps": "{summary}\n\n{details}\n\nHow to fix it:\n{steps}\n\nThe Security panel in the sidebar re-checks every 6 hours, or press Run checks there."
+        }
+      }
+    }
+  }
+}

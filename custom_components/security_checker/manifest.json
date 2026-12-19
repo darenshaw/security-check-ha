@@ -1,0 +1,28 @@
+{
+  "domain": "security_checker",
+  "name": "Security Check for HA",
+  "after_dependencies": [
+    "backup",
+    "cloud",
+    "hassio",
+    "update"
+  ],
+  "codeowners": [
+    "@darenshaw"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom",
+    "repairs",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/darenshaw/security-check-ha",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/darenshaw/security-check-ha/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.0.0"
+}
