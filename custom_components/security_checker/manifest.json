@@ -5,6 +5,7 @@
     "backup",
     "cloud",
     "hassio",
+    "network",
     "update"
   ],
   "codeowners": [
