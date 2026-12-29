@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.2.0 — 2026-12-29
+
+### Added
+- Well-known keys (GitHub, Google, Amazon, OpenAI, Anthropic, Slack, Stripe,
+  Telegram, Discord, Home Assistant and private keys) are found by how they look,
+  whatever they're called, in YAML, scripts, JSON and text files. Only the file and
+  line are shown, never the key, and nothing is sent anywhere.
+- Old YAML copies, such as `lights.yaml.bak`, are checked for passwords too.
+- Long-lived tokens in use that belong to an admin, or are used from outside your
+  home, are listed with a risk label.
+
+### Changed
+- Passwords, keys and tokens can be ignored one by one with a reason. "Revoke
+  unused tokens" keeps the ones you've ignored.
+
+### Fixed
+- Tokens could be called abandoned when they were still in use, because Home
+  Assistant only records token use from 2026.12 on. A token with no recorded use is
+  now only called abandoned after being watched for 90 days.
+- Updates from the built-in Marketplace are rated medium risk to skip, not low, and
+  links open the Marketplace.
+
 ## 1.1.0 — 2026-12-29
 
 ### Added

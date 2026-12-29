@@ -437,7 +437,8 @@ class SecurityCheckerPanel extends HTMLElement {
     const busy = this._busy === r.id;
     let action = "";
     if (r.fix === "auto") {
-      action = `<button class="fix" data-act="ask" data-id="${r.id}" ${busy ? "disabled" : ""}>${busy ? "Fixing…" : esc(r.fix_label || "Fix")}</button>`;
+      action = `<button class="fix" data-act="ask" data-id="${r.id}" ${busy ? "disabled" : ""}>${busy ? "Fixing…" : esc(r.fix_label || "Fix")}</button>`
+        + (r.items?.length ? ` <button class="link" data-act="toggle" data-id="${r.id}">${open ? "Less" : "More"}</button>` : "");
     } else if (r.fix === "confirm") {
       action = `<button class="secondary" data-act="toggle" data-id="${r.id}">${open ? "Hide steps" : "Walk me through it"}</button>`;
     } else if (r.fix === "guide") {

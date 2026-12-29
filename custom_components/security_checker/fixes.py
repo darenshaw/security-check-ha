@@ -11,9 +11,10 @@ if TYPE_CHECKING:
 
 
 async def fix_tokens(mgr: SecurityManager) -> str:
-    """Revoke long-lived tokens unused for a long time."""
+    """Revoke long-lived tokens unused for a long time, except ignored ones."""
     await mgr.async_prime()
-    stale = mgr.stale_tokens()
+    kept = {i["key"].split("|")[1] for r in mgr.results if r.id == "tokens" for i in r.items if i["ignored"]}
+    stale = [tok for tok in mgr.stale_tokens() if tok.id not in kept]
     names = []
     for tok in stale:
         names.append(tok.client_name or "Unnamed")

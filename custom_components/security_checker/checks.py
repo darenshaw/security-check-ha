@@ -231,39 +231,83 @@ async def check_admins(mgr: SecurityManager) -> CheckResult:
     )
 
 
+def _token_item(mgr: SecurityManager, tok: Any, stale: bool) -> dict[str, Any]:
+    """One long-lived token, with how risky it is."""
+    outside = False
+    if tok.last_used_ip:
+        try:
+            addr = ip_address(tok.last_used_ip)
+            outside = not (addr.is_private or addr.is_loopback or addr.is_link_local)
+        except ValueError:
+            pass
+    admin = tok.user.is_admin
+    # Without an address, "last used" is only the day it was made: nothing has used it
+    # since Home Assistant began recording this in 2026.12.
+    if tok.last_used_at and tok.last_used_ip:
+        used = f"last used {tok.last_used_at:%d %b %Y} from " + ("the internet" if outside else "your home network")
+    else:
+        used = "no use recorded"
+    # What it can do and where it's used are in the key, so a change brings it back as new.
+    key = f"tokens|{tok.id}|{'admin' if admin else 'user'}|{'outside' if outside else 'home'}{'|unused' if stale else ''}"
+    item = _items(mgr, [(key, f"{tok.client_name or 'Unnamed'} ({_user_label(tok.user)}), made {tok.created_at:%d %b %Y}, {used}")])[0]
+    if admin and outside:
+        item["risk"], item["risk_why"] = "high", "It has full control, skips two-factor login and is used from outside your home."
+    elif admin:
+        item["risk"], item["risk_why"] = "medium", "It has full control and skips two-factor login."
+    elif outside:
+        item["risk"], item["risk_why"] = "medium", "It isn't an admin, but it's used from outside your home."
+    else:
+        item["risk"], item["risk_why"] = "low", "It isn't an admin and hasn't been seen used from outside."
+    if stale:
+        item["risk_why"] += " Nothing seems to need it, so it's best removed."
+    elif not tok.last_used_ip:
+        item["risk_why"] += " Check whether anything still needs it."
+    return item
+
+
 @check("tokens")
 async def check_tokens(mgr: SecurityManager) -> CheckResult:
-    """Long-lived access tokens that have not been used for a long time."""
-    stale = mgr.stale_tokens()
-    total = sum(
-        1
+    """Long-lived access tokens: unused ones, and ones that could do real damage."""
+    stale_ids = {tok.id for tok in mgr.stale_tokens()}
+    tokens = [
+        tok
         for user in await mgr.hass.auth.async_get_users()
         for tok in user.refresh_tokens.values()
         if tok.token_type == LONG_LIVED
-    )
-    details = []
-    for tok in stale:
-        used = (
-            f"last used {tok.last_used_at:%d %b %Y}" if tok.last_used_at else "never used"
-        )
-        details.append(f"{tok.client_name or 'Unnamed'} ({_user_label(tok.user)}), {used}")
+    ]
+    stale, in_use, low = [], [], []
+    for tok in tokens:
+        item = _token_item(mgr, tok, tok.id in stale_ids)
+        (stale if tok.id in stale_ids else low if item["risk"] == "low" else in_use).append(item)
+    in_use.sort(key=lambda i: _sev_rank(i["risk"]))
+    items = stale + in_use
+    # Ignored tokens are never revoked, so only offer the button when there's one to remove.
+    unused = [i for i in stale if not i["ignored"]]
+    status = FAIL if any(not _is_accepted(i) for i in stale) else WARN if items else PASS
+    notes = []
+    if stale:
+        notes.append(f"{len(stale)} of {len(tokens)} long-lived tokens look abandoned (unused for {STALE_TOKEN_DAYS}+ days).")
+    if in_use:
+        notes.append(f"{len(in_use)} could do real damage if copied.")
     return CheckResult(
         id="tokens",
-        title=f"No access tokens left unused for {STALE_TOKEN_DAYS}+ days",
+        title="",
         category="Accounts and logins",
-        severity="high",
-        status=FAIL if stale else PASS,
+        severity="high" if stale else "medium",
+        status=status,
         summary=(
-            f"{len(stale)} of {total} long-lived tokens look abandoned. Each one is a key that never expires."
-            if stale
-            else f"All {total} long-lived tokens have been used recently."
-            if total
+            " ".join(notes) + " Each one is a key that never needs a password." + _ignored_note(items)
+            if items
+            else f"All {len(tokens)} long-lived tokens are low risk."
+            if tokens
             else "There are no long-lived access tokens."
         ),
-        details=details,
-        fix=FIX_AUTO if stale else None,
+        details=[f"Low risk: {i['text']}" for i in low],
+        items=items,
+        fix=FIX_AUTO if unused else FIX_GUIDE if items else None,
         fix_label="Revoke unused tokens",
-        fix_warning="Anything still using these tokens (scripts, apps, other servers) will stop working until you make it a new token.",
+        fix_warning="Anything still using these tokens (scripts, apps, other servers) will stop working until you make it a new token. Ones you've ignored are kept.",
+        guide=guides.TOKENS,
     )
 
 
@@ -574,7 +618,7 @@ def _update_risk(upd: dict[str, Any], core: dict[str, Any]) -> tuple[str, str]:
         return "medium", "No known security hole, but everything else relies on this part of Home Assistant."
     if upd["platform"] == "hassio":
         return "medium", "Its security history isn't checked, and add-ons run on the same machine as Home Assistant."
-    if upd["platform"] == "hacs":
+    if upd["platform"] in ("marketplace", "hacs"):
         return "medium", "Its security history isn't checked, and custom code can have full access to Home Assistant."
     return "low", "Nothing found that links this update to a security problem."
 
@@ -781,6 +825,12 @@ async def _versions(mgr: SecurityManager) -> dict[str, str]:
     return {c.name: str(c.version or "?") for c in await mgr.custom_components()}
 
 
+def _store_link(mgr: SecurityManager) -> str | None:
+    """The page that manages custom integrations: the built-in Marketplace, or HACS."""
+    found = mgr.hass.config.components
+    return "/marketplace" if "marketplace" in found else "/hacs/dashboard" if "hacs" in found else None
+
+
 def _items(mgr: SecurityManager, pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
     return [{"key": k, "text": t, "ignored": mgr.is_ignored(k), "why": mgr.ignore_info(k)} for k, t in pairs]
 
@@ -874,7 +924,7 @@ async def check_library_vulns(mgr: SecurityManager) -> CheckResult:
         items=items,
         fix=FIX_GUIDE if vulns else None,
         guide=guides.LIBRARY_VULNS,
-        link="/hacs/dashboard" if "hacs" in mgr.hass.config.components else None,
+        link=_store_link(mgr),
     )
 
 
@@ -928,7 +978,7 @@ async def check_integration_health(mgr: SecurityManager) -> CheckResult:
         items=items,
         fix=FIX_GUIDE if problems else None,
         guide=guides.INTEGRATION_HEALTH,
-        link="/hacs/dashboard" if "hacs" in mgr.hass.config.components else None,
+        link=_store_link(mgr),
     )
 
 
@@ -1052,8 +1102,36 @@ def _real_secret(value: str) -> bool:
     return not value.startswith(("!", "{{", "{%", "$", "<")) and value.lower() not in _PLACEHOLDERS
 
 
+# Keys that can be recognised by how they start, whatever they're called.
+_KEY_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (name, re.compile(pattern))
+    for name, pattern in (
+        ("GitHub key", r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40})"),
+        ("GitLab key", r"\bglpat-[A-Za-z0-9_-]{20}"),
+        ("Amazon key", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+        ("Google key", r"\bAIza[A-Za-z0-9_-]{35}"),
+        ("Anthropic key", r"\bsk-ant-[A-Za-z0-9_-]{20}"),
+        ("OpenAI key", r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_]{32}"),
+        ("Slack key", r"\bxox[abeprs]-[A-Za-z0-9-]{20}"),
+        ("Stripe key", r"\b[rs]k_live_[A-Za-z0-9]{20}"),
+        ("Telegram bot key", r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}"),
+        ("Discord webhook", r"\bdiscord(?:app)?\.com/api/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60}"),
+        ("Slack webhook", r"\bhooks\.slack\.com/services/T[A-Z0-9]{8,12}/B[A-Z0-9]{8,12}/[A-Za-z0-9]{20}"),
+        ("Home Assistant token", r"\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20}"),
+        ("private key", r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"),
+    )
+)
+
+
+def _key_shape(line: str) -> str | None:
+    """The kind of key on this line, going by how it looks."""
+    return next((name for name, pattern in _KEY_SHAPES if pattern.search(line)), None)
+
+
 def _secret_in(line: str) -> str | None:
     """What kind of secret is written on this line, if any (never the value)."""
+    if shape := _key_shape(line):  # even in a comment, a real key is a real key
+        return shape
     if line.lstrip().startswith("#"):
         return None
     if (m := _SECRET_RE.match(line)) and _real_secret(m["val"]):
@@ -1067,24 +1145,39 @@ def _secret_in(line: str) -> str | None:
     return None
 
 
-def _scan_yaml_for_secrets(config_dir: str) -> list[str]:
-    hits: list[str] = []
+# YAML, including old copies such as lights.yaml.bak-20260101.
+_YAML_RE = re.compile(r"\.ya?ml(?:[.~].*)?$", re.IGNORECASE)
+# Other files that only get the "looks like a key" test, to avoid false alarms.
+_KEY_FILES = (".py", ".sh", ".js", ".json", ".txt", ".conf", ".ini", ".env", ".md", ".jinja", ".j2")
+
+
+def _scan_for_secrets(config_dir: str) -> list[tuple[str, str]]:
+    """(key, text) for each password or key written in a file. Never the value."""
+    hits: list[tuple[str, str]] = []
     root = Path(config_dir)
     for folder, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith("."))
+        here = Path(folder)
+        dirs[:] = sorted(
+            d for d in dirs if d not in _SKIP_DIRS and not d.startswith(".") and not (d == "community" and here == root / "www")
+        )
         for name in sorted(files):
-            if not name.endswith((".yaml", ".yml")) or name in _SKIP_FILES:
+            yaml = bool(_YAML_RE.search(name))
+            if name in _SKIP_FILES or not (yaml or name.lower().endswith(_KEY_FILES)):
                 continue
-            path = Path(folder, name)
+            path = here / name
             try:
                 if path.stat().st_size > _MAX_YAML:
                     continue
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
+            rel = path.relative_to(root).as_posix()
+            seen: dict[str, int] = {}
             for num, line in enumerate(text.splitlines(), 1):
-                if kind := _secret_in(line):
-                    hits.append(f"{path.relative_to(root)} line {num}: {kind}")
+                if kind := (_secret_in(line) if yaml else _key_shape(line)):
+                    # Counted rather than by line number, so editing above it doesn't undo an ignore.
+                    seen[kind] = seen.get(kind, 0) + 1
+                    hits.append((f"plaintext_secrets|{rel}|{kind}|{seen[kind]}", f"{rel} line {num}: {kind}"))
             if len(hits) > 50:
                 return hits
     return hits
@@ -1092,8 +1185,9 @@ def _scan_yaml_for_secrets(config_dir: str) -> list[str]:
 
 @check("plaintext_secrets")
 async def check_plaintext_secrets(mgr: SecurityManager) -> CheckResult:
-    """Passwords in YAML use !secret."""
-    hits = await mgr.hass.async_add_executor_job(_scan_yaml_for_secrets, mgr.hass.config.config_dir)
+    """Passwords and keys use !secret."""
+    hits = await mgr.hass.async_add_executor_job(_scan_for_secrets, mgr.hass.config.config_dir)
+    items = _items(mgr, hits)
     return CheckResult(
         id="plaintext_secrets",
         title="Passwords kept in secrets.yaml",
@@ -1101,11 +1195,11 @@ async def check_plaintext_secrets(mgr: SecurityManager) -> CheckResult:
         severity="medium",
         status=WARN if hits else PASS,
         summary=(
-            f"{len(hits)} password or key(s) are written straight into config files."
+            f"{len(hits)} password or key(s) are written straight into files." + _ignored_note(items)
             if hits
-            else "No plain-text passwords found in YAML files."
+            else "No plain-text passwords or keys found in your config files and scripts."
         ),
-        details=hits,
+        items=items,
         fix=FIX_GUIDE if hits else None,
         guide=guides.PLAINTEXT_SECRETS,
     )
@@ -1196,7 +1290,7 @@ def _unknown(mgr: SecurityManager, check_id: str, title: str, category: str) -> 
 TITLES: dict[str, tuple[str, str, str]] = {
     "mfa": ("Every account uses two-factor login", "Some accounts have no two-factor login", "Two-factor login"),
     "admins": ("Only people who need it are admins", "More people are admins than need to be", "Admin accounts"),
-    "tokens": ("No abandoned access tokens", "Abandoned access tokens found", "Access tokens"),
+    "tokens": ("Access tokens look safe", "Some access tokens need a look", "Access tokens"),
     "login_ban": ("Wrong passwords get blocked", "Wrong passwords are not blocked", "Login blocking"),
     "recovery_key": ("Recovery key is ready", "No recovery key yet", "Recovery key"),
     "trusted_networks": ("Every login needs a password", "Some logins skip the password", "Password-less logins"),

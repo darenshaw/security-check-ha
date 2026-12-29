@@ -21,6 +21,14 @@ MFA = [
     "For a wall panel or shared screen, two-factor login can be a nuisance. Under Settings > People > Users, make the account local network only and not an admin, give it a long password, then press Ignore and say why.",
 ]
 
+TOKENS = [
+    "Work out what each token is for. The name is what you typed when you made it.",
+    "Not sure, or don't need it? Log in as that user, click your name at the bottom of the sidebar, open the Security tab and delete it under Long-lived access tokens.",
+    "If an app only needs to see or control a few things, make it a separate user that isn't an admin and create the token there.",
+    "If a token may have been copied or shared, delete it and make a new one.",
+    "Still need it as it is? Press Ignore and say what it's for.",
+]
+
 LOGIN_BAN = [
     "Open Settings > System > Network and find the HTTP server section.",
     "Turn on IP ban, and set Login attempts threshold to 5.",
@@ -99,6 +107,9 @@ PLAINTEXT_SECRETS = [
     "Check the configuration under Developer tools > YAML, then restart.",
     "ESPHome has its own secrets.yaml in the esphome folder, so put ESPHome passwords there.",
     "If the login is part of an address, move the whole address into secrets.yaml.",
+    "If a key was ever shared or put online, moving it isn't enough. Make a new one on the maker's site and delete the old one.",
+    "Delete old copies such as .yaml.bak files once you don't need them, as they hold the same passwords.",
+    "Some files must hold their own key, such as a Google service account file. If so, press Ignore and say why.",
     "If the config is in Git, make sure secrets.yaml is in .gitignore.",
 ]
 

@@ -9,7 +9,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.security_checker.alerts import Alerts
 from custom_components.security_checker.checks import (
-    CheckResult, _accept, _scan_yaml_for_secrets, check_addon_ports, check_backups_automatic,
+    CheckResult, _accept, _scan_for_secrets, check_addon_ports, check_backups_automatic,
 )
 from custom_components.security_checker.manager import SecurityManager
 
@@ -77,7 +77,7 @@ NOT_FOUND = [
 @pytest.mark.parametrize(("line", "hit"), [(x, True) for x in FOUND] + [(x, False) for x in NOT_FOUND])
 def test_secret_lines(tmp_path, line, hit):
     (tmp_path / "a.yaml").write_text(line + "\n")
-    hits = _scan_yaml_for_secrets(str(tmp_path))
+    hits = _scan_for_secrets(str(tmp_path))
     assert bool(hits) is hit
     assert "hunter2" not in str(hits)
 
@@ -86,7 +86,7 @@ def test_secret_folders(tmp_path):
     for name in ("esphome/a.yaml", "deep/er/b.yml", "esphome/secrets.yaml", ".storage/c.yaml", "custom_components/x/d.yaml"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("password: hunter2\n")
-    assert _scan_yaml_for_secrets(str(tmp_path)) == ["deep/er/b.yml line 1: password", "esphome/a.yaml line 1: password"]
+    assert [t for _, t in _scan_for_secrets(str(tmp_path))] == ["deep/er/b.yml line 1: password", "esphome/a.yaml line 1: password"]
 
 
 def _addon(slug, network=None, host=False, state="started", options=None):

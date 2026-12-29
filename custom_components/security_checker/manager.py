@@ -399,15 +399,24 @@ class SecurityManager:
         return settings
 
     def stale_tokens(self) -> list[Any]:
-        """Long-lived tokens unused for STALE_TOKEN_DAYS or never used."""
+        """Long-lived tokens unused for STALE_TOKEN_DAYS.
+
+        Home Assistant records their use from 2026.12 on. Before that, "last used" is
+        just the day the token was made, so one with no recorded use only counts once
+        we've watched for the whole period.
+        """
         cutoff = dt_util.utcnow() - timedelta(days=STALE_TOKEN_DAYS)
+        since = dt_util.parse_datetime(self._data.get("token_watch_since") or "")
+        watched = since is not None and since < cutoff
         stale = []
         for user in self._users_sync():
             for tok in user.refresh_tokens.values():
                 if tok.token_type != LONG_LIVED:
                     continue
-                last = tok.last_used_at
-                if (last is None and tok.created_at < cutoff) or (last is not None and last < cutoff):
+                if tok.last_used_at and tok.last_used_ip:
+                    if tok.last_used_at < cutoff:
+                        stale.append(tok)
+                elif watched and tok.created_at < cutoff:
                     stale.append(tok)
         return stale
 
@@ -417,6 +426,9 @@ class SecurityManager:
     async def async_prime(self) -> None:
         """Fetch slow data once per run."""
         self._cache["users"] = await self.hass.auth.async_get_users()
+        if not self._data.get("token_watch_since") and hasattr(self.hass.auth, "async_log_access_token_usage"):
+            self._data["token_watch_since"] = dt_util.utcnow().isoformat()
+            await self._store.async_save(self._data)
 
     def pending_updates(self) -> list[dict[str, Any]]:
         """Every waiting update, including device firmware."""

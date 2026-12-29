@@ -20,7 +20,7 @@ HELP: dict[str, tuple[str, str]] = {
         "Admins can change everything, install code and read every password. Fewer admins means fewer accounts worth attacking.",
     ),
     "tokens": (
-        "Long-lived access tokens (used by apps and scripts) that haven't been used for 90 days.",
+        "Long-lived access tokens (used by apps and scripts): ones unused for 90 days, and ones that belong to an admin or are used from outside your home.",
         "Tokens never expire and skip two-factor login. A forgotten one sitting in an old script or app is a key under the doormat.",
     ),
     "login_ban": (
@@ -104,7 +104,7 @@ HELP: dict[str, tuple[str, str]] = {
         "Backups contain every password and token in your setup. Unencrypted copies in the cloud or on a USB stick can be read by anyone who gets them.",
     ),
     "plaintext_secrets": (
-        "Passwords, tokens, keys and camera logins written straight into YAML files, ESPHome included, instead of secrets.yaml.",
+        "Passwords, tokens, keys and camera logins written straight into YAML files, ESPHome included, instead of secrets.yaml. It also spots well-known keys, such as GitHub, Google and OpenAI ones, in scripts and JSON files by how they look.",
         "Config files get shared, copied into Git and pasted into forums. secrets.yaml keeps the sensitive parts in one place.",
     ),
     "exposed_files": (

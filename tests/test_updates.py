@@ -162,6 +162,7 @@ async def test_other_reasons_still_count(mgr, reason):
         ("update.addon", "hassio", "", "core", "medium"),
         ("update.card", "hacs", "Fixes CVE-2026-1", None, "high"),
         ("update.card", "hacs", "New colours", None, "medium"),
+        ("update.card", "marketplace", "New colours", None, "medium"),
         (PROXY, "esphome", "", "core", "low"),
         (PROXY, "esphome", "Security camera support", None, "low"),
     ],
