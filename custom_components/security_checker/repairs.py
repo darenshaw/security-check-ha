@@ -37,7 +37,7 @@ class SecurityFixFlow(RepairsFlow):
         placeholders = {
             "title": res.title,
             "summary": res.summary,
-            "details": "\n".join(f"- {d}" for d in res.details[:15]) or "-",
+            "details": "\n".join(f"- {d}" for d in res.lines()[:15]) or "-",
             "steps": "\n".join(f"{i}. {s}" for i, s in enumerate(res.guide, 1)) or "-",
             "warning": res.fix_warning or "",
         }

@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from ipaddress import ip_address, ip_network
 import logging
+import os
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any
@@ -18,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from . import guides
+from . import exposed, firmware, guides
 from .const import (
     FAIL,
     FIX_AUTO,
@@ -69,10 +70,20 @@ class CheckResult:
     # True when every finding was ignored as "doesn't affect my setup", so it counts as passed.
     accepted: bool = False
 
+    # True when this check is left out of the score (every update is on hold for a good reason).
+    unscored: bool = False
+
+    # True when part of the check couldn't be read, so missing findings may still be there.
+    incomplete: bool = False
+
     @property
     def all_ignored(self) -> bool:
         """True when every finding is ignored (still red, but no alerts or repairs)."""
         return bool(self.items) and all(i["ignored"] for i in self.items)
+
+    def lines(self) -> list[str]:
+        """Details plus every finding that isn't ignored, for Settings > Repairs."""
+        return self.details + [i["text"] for i in self.items if not i["ignored"]]
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON friendly dict."""
@@ -82,6 +93,10 @@ class CheckResult:
 # Ignoring with this reason means "checked, not a risk here", so it counts as passed.
 NOT_AFFECTED = "Doesn't affect my setup"
 
+# Reasons to hold back an update because installing it would do harm. These don't
+# lower the score; every other reason does. Keep in step with the panel.
+BREAKING_REASONS = ("Known bug in this update", "It would break something I use")
+
 
 def _is_accepted(item: dict[str, Any]) -> bool:
     return bool(item.get("ignored")) and (item.get("why") or {}).get("reason") == NOT_AFFECTED
@@ -89,14 +104,14 @@ def _is_accepted(item: dict[str, Any]) -> bool:
 
 def _accept(res: CheckResult) -> CheckResult:
     """Every finding accepted as not affecting this setup: show as passed (grey tick)."""
-    if res.items and res.status in (FAIL, WARN) and all(_is_accepted(i) for i in res.items):
+    if res.id != "updates" and res.items and res.status in (FAIL, WARN) and all(_is_accepted(i) for i in res.items):
         n = len(res.items)
         res.status = PASS
         res.accepted = True
         res.summary = (
             f"You checked {'this finding' if n == 1 else f'all {n} findings'} and marked "
             f"{'it' if n == 1 else 'them'} as not affecting your setup, so this counts as passed. "
-            "An update brings it back as new."
+            "If it changes or updates, it comes back as new."
         )
         res.fix = None
     return res
@@ -132,33 +147,63 @@ def _user_label(user: Any) -> str:
 # --------------------------------------------------------------------------
 
 
+def _ban_is_on(http: dict[str, Any]) -> bool:
+    """Whether an address is blocked after a sensible number of wrong passwords."""
+    threshold = http.get("login_attempts_threshold", -1)
+    return bool(http.get("ip_ban_enabled")) and isinstance(threshold, int) and 0 < threshold <= 10
+
+
+def _mfa_item(mgr: SecurityManager, user: Any, ban_on: bool) -> dict[str, Any]:
+    """One account without two-factor login, with how risky that is."""
+    name = _user_label(user)
+    if not user.local_only:
+        # Never ignorable: a password alone gets in from anywhere.
+        return {
+            "key": f"mfa|{user.id}|anywhere", "text": f"{name}: can log in from anywhere with only a password",
+            "ignored": False, "why": None, "locked": True,
+            "risk": "high", "risk_why": "Turn on two-factor login, or set the account to local network only.",
+        }
+    # The safeguards are in the key, so if one changes the account comes back as new.
+    key = f"mfa|{user.id}|local|{'admin' if user.is_admin else 'user'}|{'ban' if ban_on else 'noban'}"
+    item = _items(mgr, [(key, f"{name}: no two-factor login, but it only works on your home network")])[0]
+    if user.is_admin:
+        item["risk"], item["risk_why"] = "medium", "It's an admin, so anyone at home with the password can change everything."
+    elif not ban_on:
+        item["risk"], item["risk_why"] = "medium", "Wrong passwords aren't blocked, so someone on your network could keep guessing."
+    else:
+        item["risk"], item["risk_why"] = "low", (
+            "It isn't an admin and wrong passwords get blocked. It can still control your devices, so give it a long password you don't use anywhere else."
+        )
+    return item
+
+
 @check("mfa")
 async def check_mfa(mgr: SecurityManager) -> CheckResult:
     """Every person who can log in uses two-factor authentication."""
     hass = mgr.hass
-    missing: list[str] = []
-    local_only: list[str] = []
-    for user in _people(hass, await hass.auth.async_get_users()):
-        if not user.credentials:
-            continue
-        if await hass.auth.async_get_enabled_mfa(user):
-            continue
-        (local_only if user.local_only else missing).append(_user_label(user))
-    if missing:
-        status, summary = FAIL, f"{len(missing)} account(s) can log in from anywhere with only a password."
-    elif local_only:
-        status, summary = WARN, "Only local-network accounts are missing two-factor authentication."
+    missing = [
+        user
+        for user in _people(hass, await hass.auth.async_get_users())
+        if user.credentials and not await hass.auth.async_get_enabled_mfa(user)
+    ]
+    ban_on = _ban_is_on(mgr.http_settings())
+    items = [_mfa_item(mgr, user, ban_on) for user in sorted(missing, key=lambda u: u.local_only)]
+    anywhere = sum(not user.local_only for user in missing)
+    if anywhere:
+        status, summary = FAIL, f"{anywhere} account(s) can log in from anywhere with only a password."
+    elif missing:
+        status = WARN
+        summary = "Only local-network accounts are missing two-factor authentication." + _ignored_note(items)
     else:
         status, summary = PASS, "Every account uses two-factor authentication."
     return CheckResult(
         id="mfa",
         title="Two-factor authentication on every account",
         category="Accounts and logins",
-        severity="critical",
+        severity="medium" if status == WARN else "critical",
         status=status,
         summary=summary,
-        details=[f"No 2FA: {name}" for name in missing]
-        + [f"No 2FA (local only): {name}" for name in local_only],
+        items=items,
         fix=FIX_GUIDE if status != PASS else None,
         guide=guides.MFA,
         link="/profile/security",
@@ -228,7 +273,7 @@ async def check_login_ban(mgr: SecurityManager) -> CheckResult:
     http = mgr.http_settings()
     enabled = http.get("ip_ban_enabled")
     threshold = http.get("login_attempts_threshold", -1)
-    good = bool(enabled) and isinstance(threshold, int) and 0 < threshold <= 10
+    good = _ban_is_on(http)
     return CheckResult(
         id="login_ban",
         title="Repeated wrong passwords get blocked",
@@ -506,22 +551,108 @@ async def check_cloud_accounts(mgr: SecurityManager) -> CheckResult:
 # --------------------------------------------------------------------------
 
 
+_SECURITY_RE = re.compile(r"\bCVE-\d|\bGHSA-|\bsecurity (?:fix|issue|patch|update|advisor|vulnerab)|\bvulnerabilit", re.IGNORECASE)
+# Update entity ending -> the products (as named in the advisories) it updates.
+_UPDATES_PRODUCT = {
+    "home_assistant_core_update": ("core", "frontend"),
+    "home_assistant_operating_system_update": ("os",),
+    "home_assistant_supervisor_update": ("supervisor",),
+}
+
+
+def _update_risk(upd: dict[str, Any], core: dict[str, Any]) -> tuple[str, str]:
+    """How risky it is to leave an update waiting: (low, medium or high, why)."""
+    products = next((p for end, p in _UPDATES_PRODUCT.items() if upd["entity_id"].endswith(end)), ())
+    holes = sum(a.get("product") in products for a in core.get("advisories") or [])
+    if holes:
+        return "high", f"Your version has {holes} published security hole(s)."
+    if _SECURITY_RE.search(upd["summary"]):
+        return "high", "Its release summary mentions security."
+    if products and (not core or core.get("error") or core.get("partial")):
+        return "medium", "Couldn't check for known security holes this time, so treat this with care."
+    if products:
+        return "medium", "No known security hole, but everything else relies on this part of Home Assistant."
+    if upd["platform"] == "hassio":
+        return "medium", "Its security history isn't checked, and add-ons run on the same machine as Home Assistant."
+    if upd["platform"] == "hacs":
+        return "medium", "Its security history isn't checked, and custom code can have full access to Home Assistant."
+    return "low", "Nothing found that links this update to a security problem."
+
+
+def _on_hold(item: dict[str, Any]) -> bool:
+    """Ignored because installing it would break something."""
+    return bool(item["ignored"]) and (item.get("why") or {}).get("reason") in BREAKING_REASONS
+
+
 @check("updates")
 async def check_updates(mgr: SecurityManager) -> CheckResult:
     """Everything is up to date."""
     pending = mgr.pending_updates()
+    core = (await mgr.vuln_data()).get("core") or {} if pending else {}
+    items = _items(mgr, [(u["key"], f"{u['name']}: {u['current']} -> {u['latest']}") for u in pending])
+    for item, upd in zip(items, pending, strict=True):
+        item["update"] = {k: upd[k] for k in ("entity_id", "can_install", "backup", "in_progress", "restarts", "firmware", "url")}
+        item["risk"], item["risk_why"] = _update_risk(upd, core)
+    held = sum(_on_hold(i) for i in items)
+    counted = len(items) - held
+    ignored = sum(i["ignored"] for i in items) - held
+    notes = [f"{len(pending)} update(s) waiting."]
+    if held:
+        notes.append(f"{held} on hold because of a problem with the update, which doesn't lower your score.")
+    if ignored:
+        notes.append(f"{ignored} ignored for another reason, which still counts.")
+    if risky := sum(i["ignored"] and i["risk"] == "high" for i in items):
+        notes.append(f"⚠️ {risky} you've ignored {'is' if risky == 1 else 'are'} high risk.")
     return CheckResult(
         id="updates",
         title="Home Assistant, OS and add-ons up to date",
         category="Updates and add-ons",
         severity="high",
-        status=FAIL if pending else PASS,
-        summary=f"{len(pending)} update(s) waiting." if pending else "No updates waiting for Home Assistant, the OS, add-ons or HACS.",
-        details=[f"{name}: {cur} -> {new}" for _eid, name, cur, new in pending],
-        fix=FIX_AUTO if pending else None,
-        fix_label="Install updates",
-        fix_warning="Home Assistant takes a backup before each update that supports it. Core and OS updates restart Home Assistant. Read release notes for breaking changes first.",
+        status=FAIL if counted else WARN if held else PASS,
+        unscored=bool(held) and not counted,
+        summary=(
+            " ".join(notes)
+            if pending
+            else "No updates waiting for Home Assistant, the OS, add-ons, HACS or your devices."
+        ),
+        items=items,
+        fix=FIX_GUIDE if pending else None,
+        guide=guides.UPDATES,
         link="/config/updates",
+    )
+
+
+@check("device_updates")
+async def check_device_updates(mgr: SecurityManager) -> CheckResult:
+    """Nothing has had its updates switched off or skipped."""
+    res = firmware.scan(mgr.hass)
+    core = (await mgr.vuln_data()).get("core") or {} if res.skipped else {}
+    rows = [*res.found, *((key, text, *_update_risk(upd, core)) for key, text, upd in res.skipped)]
+    rows.sort(key=lambda r: _sev_rank(r[2]))
+    items = _items(mgr, [(key, text) for key, text, _, _ in rows])
+    for item, (_, _, risk, why) in zip(items, rows, strict=True):
+        item["risk"], item["risk_why"] = risk, why
+    serious = any(i["risk"] == "high" and not _is_accepted(i) for i in items)
+    details = []
+    if res.unreadable:
+        details.append(f"Can't tell if these are up to date, because they haven't reported a version: {', '.join(res.unreadable)}")
+    details.append("Devices that never report updates can't be checked here, such as many Tuya gadgets. Look in their own apps.")
+    return CheckResult(
+        id="device_updates",
+        title="",
+        category="Updates and add-ons",
+        severity="high" if serious else "medium",
+        status=FAIL if serious else WARN if items else PASS,
+        summary=(
+            f"{len(items)} update setting(s) are off or skipped, so a security fix could be missed." + _ignored_note(items)
+            if items
+            else "No updates have been switched off or skipped, as far as Home Assistant can see."
+        ),
+        details=details,
+        items=items,
+        fix=FIX_GUIDE if items else None,
+        guide=guides.DEVICE_UPDATES,
+        link="/config/devices/dashboard",
     )
 
 
@@ -530,7 +661,7 @@ async def check_addon_protection(mgr: SecurityManager) -> CheckResult:
     """Add-on protection mode on."""
     addons = await mgr.addons()
     if addons is None:
-        return _unknown("addon_protection", "Add-on protection mode is on", "Updates and add-ons")
+        return _unknown(mgr, "addon_protection", "Add-on protection mode is on", "Updates and add-ons")
     off = [a for a in addons if not a["protected"]]
     return CheckResult(
         id="addon_protection",
@@ -555,18 +686,27 @@ async def check_addon_ports(mgr: SecurityManager) -> CheckResult:
     """Add-ons do not expose ports or SSH passwords."""
     addons = await mgr.addons()
     if addons is None:
-        return _unknown("addon_ports", "Add-ons do not open extra ports", "Updates and add-ons")
-    exposed, ssh_problems = [], []
+        return _unknown(mgr, "addon_ports", "Add-ons do not open extra ports", "Updates and add-ons")
+    exposed: list[tuple[str, str]] = []
+    ssh_problems: list[tuple[str, str]] = []
     for a in addons:
         ports = [f"{k}->{v}" for k, v in (a["network"] or {}).items() if v]
         if ports and a["state"] == "started":
-            exposed.append(f"{a['name']}: {', '.join(ports)}")
+            text = f"{a['name']}: {', '.join(ports)}"
+            if a["host_network"]:
+                text += " (it also shares Home Assistant's network, so it may open others)"
+            exposed.append((f"addon_ports|{a['slug']}|{','.join(sorted(ports))}", text))
+        elif a["host_network"] and a["state"] == "started":
+            exposed.append(
+                (f"addon_ports|{a['slug']}|host", f"{a['name']}: shares Home Assistant's network, so any port it opens can be reached")
+            )
         if "ssh" in a["slug"]:
             opts = a.get("options") or {}
             password = opts.get("password") or (opts.get("ssh") or {}).get("password")
-            has_port = any((a["network"] or {}).values())
+            has_port = any((a["network"] or {}).values()) or (a["host_network"] and not a["network"])
             if password and has_port:
-                ssh_problems.append(f"{a['name']} allows password login on an open port")
+                ssh_problems.append((f"addon_ports|{a['slug']}|ssh_password", f"{a['name']} allows password login on an open port"))
+    items = _items(mgr, ssh_problems + exposed)
     status = FAIL if ssh_problems else (WARN if exposed else PASS)
     return CheckResult(
         id="addon_ports",
@@ -577,11 +717,11 @@ async def check_addon_ports(mgr: SecurityManager) -> CheckResult:
         summary=(
             "SSH accepts passwords on an open port."
             if ssh_problems
-            else f"{len(exposed)} add-on(s) listen on your home network directly."
+            else f"{len(exposed)} add-on(s) can be reached directly on your home network. Some need this to work, so ignore those with a reason."
             if exposed
             else "No add-on listens on your network outside Home Assistant."
         ),
-        details=ssh_problems + exposed,
+        items=items,
         fix=FIX_GUIDE if status != PASS else None,
         guide=guides.SSH if ssh_problems else guides.ADDON_PORTS,
         link="/hassio/dashboard",
@@ -593,7 +733,7 @@ async def check_supervisor(mgr: SecurityManager) -> CheckResult:
     """System is supported and healthy."""
     info = await mgr.resolution()
     if info is None:
-        return _unknown("supervisor_health", "System is supported and healthy", "Updates and add-ons")
+        return _unknown(mgr, "supervisor_health", "System is supported and healthy", "Updates and add-ons")
     bad = [f"Unsupported: {r}" for r in info["unsupported"]] + [
         f"Unhealthy: {r}" for r in info["unhealthy"]
     ]
@@ -676,6 +816,7 @@ async def check_ha_advisories(mgr: SecurityManager) -> CheckResult:
     return CheckResult(
         **base,
         title="",
+        incomplete=bool(data.get("partial")),
         status=FAIL if found else PASS,
         summary=(
             f"Your Home Assistant has {len(found)} published security hole(s). Updating fixes them." + _ignored_note(items)
@@ -774,6 +915,7 @@ async def check_integration_health(mgr: SecurityManager) -> CheckResult:
     return CheckResult(
         **base,
         title="",
+        incomplete=bool(data.get("error")),
         status=FAIL if bad else WARN if problems else PASS,
         summary=(
             f"{problems} custom integration project(s) are removed, archived or no longer updated." + _ignored_note(items)
@@ -795,19 +937,30 @@ async def check_integration_health(mgr: SecurityManager) -> CheckResult:
 # --------------------------------------------------------------------------
 
 
+def _backup_limit(days: list[str] | None) -> timedelta:
+    """How old the last backup can be: the longest gap in the schedule, plus 2 days."""
+    week = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+    picked = sorted(week.index(d) for d in days or [] if d in week)
+    if not picked:
+        return timedelta(days=3)  # daily
+    gaps = [b - a for a, b in zip(picked, [*picked[1:], picked[0] + 7], strict=True)]
+    return timedelta(days=max(gaps) + 2)
+
+
 @check("backups_automatic")
 async def check_backups_automatic(mgr: SecurityManager) -> CheckResult:
     """Automatic backups run and leave the machine."""
     cfg = mgr.backup_config()
     if cfg is None:
-        return _unknown("backups_automatic", "Automatic backups off this machine", "Backups and config")
+        return _unknown(mgr, "backups_automatic", "Automatic backups off this machine", "Backups and config")
     problems = []
-    if cfg["schedule"] in (None, "never"):
+    limit = _backup_limit(cfg["days"])
+    if cfg["schedule"] in (None, "never") or (cfg["schedule"] == "custom_days" and not cfg["days"]):
         problems.append("Automatic backups are not scheduled")
     last = cfg["last_completed"]
-    if last is None or dt_util.utcnow() - last > timedelta(days=3):
+    if last is None or dt_util.utcnow() - last > limit:
         problems.append(
-            "No automatic backup has completed in the last 3 days"
+            f"No automatic backup has completed in the last {limit.days} days"
             if last
             else "No automatic backup has ever completed"
         )
@@ -833,7 +986,7 @@ async def check_backups_encrypted(mgr: SecurityManager) -> CheckResult:
     """Backups are encrypted everywhere."""
     cfg = mgr.backup_config()
     if cfg is None:
-        return _unknown("backups_encrypted", "Backups are encrypted", "Backups and config")
+        return _unknown(mgr, "backups_encrypted", "Backups are encrypted", "Backups and config")
     plain = [a for a, protected in cfg["protected"].items() if not protected and a in cfg["agents"]]
     has_password = cfg["has_password"]
     if not cfg["agents"] and not has_password:
@@ -869,35 +1022,71 @@ async def check_backups_encrypted(mgr: SecurityManager) -> CheckResult:
     )
 
 
+# Any key ending in one of these words, such as wifi_password or bot_token.
 _SECRET_RE = re.compile(
-    r"^\s*(?:-\s*)?(password|passwd|api_key|apikey|token|access_token|secret|client_secret|private_key)\s*:\s*(?P<val>\S.*)$",
+    r"""^\s*(?:-\s*)?["']?(?P<key>(?:[\w-]*[_-])?(?:password|passwd|passphrase|api_?key|token|secret|private_key|psk))["']?\s*:\s+(?P<val>\S.*)$""",
     re.IGNORECASE,
 )
-
+_BEARER_RE = re.compile(r"""^\s*(?:-\s*)?["']?authorization["']?\s*:\s*["']?(?:bearer|basic)\s+(?P<val>[^\s"']+)""", re.IGNORECASE)
+_ESPHOME_KEY_RE = re.compile(r"""^\s*key\s*:\s*["']?[A-Za-z0-9+/]{43}=["']?\s*(?:#.*)?$""")
+# A login inside an address, such as rtsp://user:password@camera.
+_URL_LOGIN_RE = re.compile(r"""\b[a-z][a-z0-9+.-]*://[^\s/:@"']+:(?P<val>[^\s/@"']+)@""", re.IGNORECASE)
 
 # Dummy values some add-ons write (Homeway puts private_key: "nokey" in google_assistant).
-_PLACEHOLDERS = {"null", "~", "''", "nokey", "none", "changeme", "your_key", "xxx", "x"}
+_PLACEHOLDERS = {
+    "", "null", "~", "nokey", "none", "changeme", "your_key", "xxx", "x", "true", "false", "yes", "no", "on", "off", "pass", "password",
+}
+_SKIP_FILES = {"secrets.yaml", "secrets.yml", "ip_bans.yaml", "known_devices.yaml"}
+# Code and generated folders that aren't the user's own config.
+_SKIP_DIRS = {"custom_components", "blueprints", "node_modules", "__pycache__", "deps", "venv", "tts", "backups", "build"}
+_MAX_YAML = 1_000_000
+
+
+def _real_secret(value: str) -> bool:
+    """False for !secret references, templates, variables, comments and dummy values."""
+    value = value.strip()
+    if value[:1] in ("'", '"') and (end := value.find(value[0], 1)) > 0:
+        value = value[1:end]
+    else:
+        value = re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip()
+    return not value.startswith(("!", "{{", "{%", "$", "<")) and value.lower() not in _PLACEHOLDERS
+
+
+def _secret_in(line: str) -> str | None:
+    """What kind of secret is written on this line, if any (never the value)."""
+    if line.lstrip().startswith("#"):
+        return None
+    if (m := _SECRET_RE.match(line)) and _real_secret(m["val"]):
+        return m["key"]
+    if (m := _BEARER_RE.match(line)) and _real_secret(m["val"]):
+        return "authorization"
+    if _ESPHOME_KEY_RE.match(line):
+        return "encryption key"
+    if any(_real_secret(m["val"]) for m in _URL_LOGIN_RE.finditer(line)):
+        return "login inside an address"
+    return None
 
 
 def _scan_yaml_for_secrets(config_dir: str) -> list[str]:
     hits: list[str] = []
     root = Path(config_dir)
-    files = [*root.glob("*.yaml"), *root.glob("packages/**/*.yaml"), *root.glob("includes/**/*.yaml")]
-    for path in files:
-        if path.name in ("secrets.yaml", "ip_bans.yaml", "known_devices.yaml"):
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        for num, line in enumerate(text.splitlines(), 1):
-            if m := _SECRET_RE.match(line):
-                val = m.group("val").strip().strip("'\"")
-                if not val or val.startswith(("!secret", "!env_var", "{{", "{%", "!input")) or val.lower() in _PLACEHOLDERS:
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith("."))
+        for name in sorted(files):
+            if not name.endswith((".yaml", ".yml")) or name in _SKIP_FILES:
+                continue
+            path = Path(folder, name)
+            try:
+                if path.stat().st_size > _MAX_YAML:
                     continue
-                hits.append(f"{path.relative_to(root)} line {num}: {m.group(1)}")
-        if len(hits) > 50:
-            break
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            for num, line in enumerate(text.splitlines(), 1):
+                if kind := _secret_in(line):
+                    hits.append(f"{path.relative_to(root)} line {num}: {kind}")
+            if len(hits) > 50:
+                return hits
     return hits
 
 
@@ -919,6 +1108,46 @@ async def check_plaintext_secrets(mgr: SecurityManager) -> CheckResult:
         details=hits,
         fix=FIX_GUIDE if hits else None,
         guide=guides.PLAINTEXT_SECRETS,
+    )
+
+
+SHOW_EXPOSED = 50
+
+
+@check("exposed_files")
+async def check_exposed_files(mgr: SecurityManager) -> CheckResult:
+    """No private files in folders that open without a login."""
+    served = exposed.served_paths(mgr.hass.http.app)
+    res = await mgr.hass.async_add_executor_job(exposed.scan, served, mgr.hass.config.config_dir, _secret_in)
+    items = _items(mgr, [(key, text) for key, text, _ in res.found[:SHOW_EXPOSED]])
+    serious = any(bad and not _is_accepted(item) for item, (_, _, bad) in zip(items, res.found, strict=False))
+    details = []
+    if len(res.found) > SHOW_EXPOSED:
+        details.append(f"Showing the first {SHOW_EXPOSED} of {len(res.found)}. Clear these to see the rest.")
+    if res.cut_short:
+        details.append(f"Stopped after {exposed.MAX_FILES} files, so some weren't looked at.")
+    who = (
+        "anyone on your home network"
+        if mgr.remote_access == REMOTE_NONE
+        else "anyone who can reach your Home Assistant, including from outside if your remote access lets them through"
+    )
+    return CheckResult(
+        id="exposed_files",
+        title="",
+        category="Remote access and network",
+        severity="high",
+        status=FAIL if serious else WARN if items else PASS,
+        summary=(
+            f"{len(res.found)} private-looking item(s) can be opened without logging in by {who}. They'd need to know or guess the name."
+            + _ignored_note(items)
+            if items
+            else f"Your main config folder isn't open, and nothing private was found in the folders that are ({res.checked} files checked)."
+        ),
+        details=details,
+        items=items,
+        incomplete=res.cut_short,
+        fix=FIX_GUIDE if items else None,
+        guide=guides.EXPOSED_FILES,
     )
 
 
@@ -949,14 +1178,18 @@ async def check_allowlist(mgr: SecurityManager) -> CheckResult:
     )
 
 
-def _unknown(check_id: str, title: str, category: str) -> CheckResult:
+def _unknown(mgr: SecurityManager, check_id: str, title: str, category: str) -> CheckResult:
     return CheckResult(
         id=check_id,
         title=title,
         category=category,
         severity="info",
         status=UNKNOWN,
-        summary="Not available on this type of installation.",
+        summary=(
+            "Couldn't read this from Home Assistant just now. I'll try again next run."
+            if "hassio" in mgr.hass.config.components
+            else "Not available on this type of installation."
+        ),
     )
 
 # Titles that say what is actually true: (passed, failed or warning, needs you to check)
@@ -974,6 +1207,7 @@ TITLES: dict[str, tuple[str, str, str]] = {
     "iot_network": ("Smart gadgets are on their own network", "Smart gadgets share your main network", "Check if smart gadgets are on their own network"),
     "cloud_accounts": ("Cloud accounts use two-factor login", "Cloud accounts may lack two-factor login", "Check two-factor login on your cloud accounts"),
     "updates": ("Everything is up to date", "Updates are waiting", "Updates"),
+    "device_updates": ("No updates are switched off or skipped", "Some updates are switched off or skipped", "Switched-off updates"),
     "addon_protection": ("Add-on protection mode is on", "Add-on protection mode is off", "Add-on protection mode"),
     "addon_ports": ("No add-ons open extra ports", "Some add-ons open ports on your network", "Add-on ports"),
     "supervisor_health": ("System is supported and healthy", "System is unsupported or unhealthy", "System health"),
@@ -984,6 +1218,7 @@ TITLES: dict[str, tuple[str, str, str]] = {
     "backups_automatic": ("Automatic backups are stored off this machine", "Backups are not safe from a dead disk", "Automatic backups"),
     "backups_encrypted": ("Backups are encrypted", "Some backups are not encrypted", "Backup encryption"),
     "plaintext_secrets": ("Passwords are kept in secrets.yaml", "Passwords are written in config files", "Passwords in config files"),
+    "exposed_files": ("No private files are open without a login", "Private files can be opened without a login", "Files open without a login"),
     "allowlist_dirs": ("Integrations only read the folders they need", "Integrations can read too many folders", "Folder access"),
 }
 
@@ -992,6 +1227,8 @@ def _retitle(res: CheckResult) -> CheckResult:
     if (titles := TITLES.get(res.id)) is not None:
         good, bad, neutral = titles
         res.title = {PASS: good, FAIL: bad, WARN: bad}.get(res.status, neutral)
+        if res.unscored:
+            res.title = "Updates are on hold"
         if res.accepted:
             res.title = f"{neutral}: accepted as not affecting you"
     return res

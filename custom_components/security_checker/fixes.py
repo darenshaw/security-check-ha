@@ -31,38 +31,6 @@ async def fix_recovery_key(mgr: SecurityManager) -> str:
     )
 
 
-async def fix_updates(mgr: SecurityManager) -> str:
-    """Start installing every pending update, Core and OS last."""
-    from homeassistant.components.update import UpdateEntityFeature  # noqa: PLC0415
-
-    pending = mgr.pending_updates()
-
-    def order(item: tuple[str, str, str, str]) -> int:
-        eid = item[0]
-        if eid.endswith("home_assistant_core_update"):
-            return 3
-        if eid.endswith("home_assistant_operating_system_update"):
-            return 2
-        if eid.endswith("home_assistant_supervisor_update"):
-            return 1
-        return 0
-
-    started = []
-    for entity_id, name, _cur, _new in sorted(pending, key=order):
-        state = mgr.hass.states.get(entity_id)
-        features = state.attributes.get("supported_features", 0) if state else 0
-        data = {"entity_id": entity_id}
-        if features & UpdateEntityFeature.BACKUP:
-            data["backup"] = True
-        await mgr.hass.services.async_call("update", "install", data, blocking=False)
-        started.append(name)
-    return (
-        f"Started installing: {', '.join(started)}. Watch progress under Settings > Updates."
-        if started
-        else "Nothing to update."
-    )
-
-
 async def fix_addon_protection(mgr: SecurityManager) -> str:
     """Turn protection mode back on for every add-on."""
     from aiohasupervisor.models import AddonsSecurityOptions  # noqa: PLC0415

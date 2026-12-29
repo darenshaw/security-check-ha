@@ -14,7 +14,7 @@ import base64
 import hashlib
 import hmac
 from html import escape
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 import logging
 import secrets
 from typing import Any
@@ -24,12 +24,21 @@ from aiohttp import web
 from homeassistant.components import persistent_notification
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.network import is_cloud_connection
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_RECOVERY_REMOTE, DOMAIN, RECOVERY_URL
 
 _LOGGER = logging.getLogger(__name__)
+
+# Add-ons talk to Home Assistant from this network. Remote access add-ons pass
+# on visitors from the internet, so an address here doesn't prove they're at home.
+ADDON_NETWORK = ip_network("172.30.32.0/23")
+NOT_LOCAL = (
+    "<h1>Not available</h1><p>Recovery only works from your home network. Open it with Home Assistant's own "
+    "address, for example http://192.168.1.10:8123/recover, not your remote address.</p>"
+)
 
 
 def _hash(salt: bytes, key: str) -> str:
@@ -161,16 +170,20 @@ class RecoveryView(HomeAssistantView):
         entry = self._entry()
         if entry is not None and entry.options.get(CONF_RECOVERY_REMOTE, False):
             return True
+        if is_cloud_connection(self.hass):
+            return False
         try:
             addr = ip_address(request.remote or "")
         except ValueError:
             return False
-        return addr.is_private or addr.is_loopback or addr.is_link_local
+        if addr.is_loopback or addr in ADDON_NETWORK:
+            return False  # a tunnel or proxy on this machine, not a device at home
+        return addr.is_private or addr.is_link_local
 
     async def get(self, request: web.Request) -> web.Response:
         """Show the form."""
         if not self._allowed(request):
-            return _page("<h1>Not available</h1><p>Recovery only works from your home network.</p>", 403)
+            return _page(NOT_LOCAL, 403)
         return _page(FORM)
 
     async def post(self, request: web.Request) -> web.Response:
@@ -178,7 +191,7 @@ class RecoveryView(HomeAssistantView):
         from homeassistant.components.http.ban import process_wrong_login  # noqa: PLC0415
 
         if not self._allowed(request):
-            return _page("<h1>Not available</h1><p>Recovery only works from your home network.</p>", 403)
+            return _page(NOT_LOCAL, 403)
         form = await request.post()
         key = str(form.get("key", "")).strip()
         username = str(form.get("username", "")).strip()

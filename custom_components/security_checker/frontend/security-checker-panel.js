@@ -26,9 +26,29 @@ const IGNORE_REASONS = [
   "Doesn't affect my setup",
   "No fix available yet",
   "Waiting for the author to fix it",
-  "I need this integration and accept the risk",
+  "I need this and accept the risk",
   "Other",
 ];
+
+// These don't lower the score. Keep in step with BREAKING_REASONS in checks.py.
+const BREAKING_REASONS = ["Known bug in this update", "It would break something I use"];
+const UPDATE_REASONS = [
+  "Waiting to see how others get on",
+  "I'll do it later",
+  "Doesn't affect my setup",
+  "Other",
+];
+
+const RISK = { low: "Low risk to skip", medium: "Medium risk to skip", high: "High risk to skip" };
+
+const riskLabel = (it) => (it.update ? RISK[it.risk] : it.risk ? `${it.risk[0].toUpperCase()}${it.risk.slice(1)} risk` : "") || "";
+
+// What ignoring a finding does to the score: [label, counts as passed or left out].
+const effect = (it) => {
+  const reason = it.why?.reason;
+  if (it.update) return BREAKING_REASONS.includes(reason) ? ["On hold · doesn't lower your score", true] : ["Ignored · still counts", false];
+  return reason === NOT_AFFECTED ? ["Accepted · counts as passed", true] : ["Ignored · no alerts, stays red", false];
+};
 
 class SecurityCheckerPanel extends HTMLElement {
   constructor() {
@@ -56,6 +76,48 @@ class SecurityCheckerPanel extends HTMLElement {
     return this._hass.callWS({ type: `security_checker/${type}`, ...extra });
   }
 
+  connectedCallback() { this._watch(); }
+  disconnectedCallback() { clearTimeout(this._timer); }
+
+  // While an update is running, refresh every few seconds until it's done.
+  _watch() {
+    clearTimeout(this._timer);
+    const busy = Object.keys(this._data?.updates?.installing || {}).length
+      || this._data?.results?.some((r) => r.items?.some((it) => it.update?.in_progress));
+    if (!busy) return;
+    this._timer = setTimeout(async () => {
+      if (this._confirming || this._busy) return this._watch(); // don't wipe a half-written note
+      try {
+        const data = await this._ws("results");
+        if (!this._confirming && !this._busy) {
+          this._data = data;
+          this._render();
+        }
+      } catch (err) { /* Home Assistant is probably restarting; try again */ }
+      this._watch();
+    }, 5000);
+  }
+
+  async _update(ref) {
+    const [cid, idx] = ref.split("#");
+    const item = this._data?.results?.find((r) => r.id === cid)?.items?.[Number(idx)];
+    if (!item?.update) return;
+    this._busy = `update:${ref}`;
+    this._confirming = null;
+    this._render();
+    try {
+      const res = await this._ws("update", { entity_id: item.update.entity_id });
+      this._data = res;
+      this._message = { type: "ok", text: res.message };
+    } catch (err) {
+      this._message = { type: "bad", text: err.message || String(err) };
+    }
+    this._busy = null;
+    this._scroll = true;
+    this._render();
+    this._watch();
+  }
+
   async _load() {
     try {
       this._data = await this._ws("results");
@@ -63,6 +125,7 @@ class SecurityCheckerPanel extends HTMLElement {
       this._data = { error: err.message || String(err) };
     }
     this._render();
+    this._watch();
   }
 
   async _run() {
@@ -87,7 +150,7 @@ class SecurityCheckerPanel extends HTMLElement {
     this._render();
     try {
       this._data = await this._ws("ignore", { key: item.key, ignore, reason, note });
-      this._message = { type: "ok", text: ignore ? "Ignored. It stays red, but you won't get alerts for it. If an update changes it, it alerts again." : "No longer ignored." };
+      this._message = { type: "ok", text: ignore && item.update ? "Ignored. You won't get alerts for this version. A newer one will ask again." : ignore ? "Ignored. It stays red, but you won't get alerts for it. If an update changes it, it alerts again." : "No longer ignored." };
     } catch (err) {
       this._message = { type: "bad", text: err.message || String(err) };
     }
@@ -302,7 +365,18 @@ class SecurityCheckerPanel extends HTMLElement {
       this._render();
     } else if (act === "ignore") {
       const box = el.closest(".confirm");
-      this._ignore(id, true, box?.querySelector("select")?.value || "", box?.querySelector("textarea")?.value || "");
+      const reason = box?.querySelector("select")?.value || "";
+      const note = box?.querySelector("textarea")?.value || "";
+      if (box?.dataset.update !== undefined && (!reason || (reason === "Other" && !note.trim()))) {
+        box.querySelector(".need").textContent = reason ? "Please add a note saying why." : "Please pick a reason first.";
+        return;
+      }
+      this._ignore(id, true, reason, note);
+    } else if (act === "ask-update") {
+      this._confirming = `update:${id}`;
+      this._render();
+    } else if (act === "update") {
+      this._update(id);
     }
     else if (act === "unignore") this._ignore(id, false);
     else if (act === "copy") {
@@ -317,6 +391,46 @@ class SecurityCheckerPanel extends HTMLElement {
     }
   }
 
+  // One waiting update, with its own Upgrade and Ignore buttons.
+  _updateItem(it, ref, why) {
+    const u = it.update;
+    const state = this._data?.updates?.installing?.[u.entity_id] || (u.in_progress ? "running" : "");
+    const error = this._data?.updates?.errors?.[u.entity_id];
+    const off = this._busy ? "disabled" : "";
+    const upgrade = u.can_install ? `<button class="fix" data-act="ask-update" data-id="${ref}" ${off}>Upgrade</button>` : `<span class="small">Update this one on the device or in its own app.</span>`;
+    const [label, good] = effect(it);
+    const risk = `<span class="tag risk ${esc(it.risk)}">${esc(RISK[it.risk] || "")}</span>`;
+    const buttons = state
+      ? `<span class="tag">${state === "queued" ? "⏳ Waiting its turn" : "⏳ Updating…"}</span>`
+      : it.ignored
+        ? `<span class="tag ${good ? "acc" : ""}">${label}</span>
+           ${upgrade} <button class="link" data-act="unignore" data-id="${ref}" ${off}>Stop ignoring</button>`
+        : `${upgrade} <button class="secondary" data-act="ask-ignore" data-id="${ref}" ${off}>Ignore</button>`;
+    const notes = u.url ? `<a href="${esc(u.url)}" target="_blank" rel="noopener noreferrer">Release notes ↗</a>` : "";
+    let ask = "";
+    if (!state && this._confirming === `update:${ref}`) {
+      ask = `<div class="confirm"><p>Upgrade <b>${esc(it.text)}</b>?</p><ul class="details">
+          ${u.restarts ? "<li>Home Assistant restarts, so it goes offline for a few minutes.</li>" : ""}
+          ${u.firmware ? "<li>This is device firmware. Keep the device powered on; it drops offline while it updates.</li>" : ""}
+          <li>${u.backup ? "A backup is taken first." : "No backup is taken first for this one."}</li>
+          <li>Only this one is installed.</li></ul>
+          <button class="fix" data-act="update" data-id="${ref}">Yes, upgrade</button> <button class="link" data-act="cancel">Cancel</button></div>`;
+    } else if (!state && this._confirming === `ignore:${ref}`) {
+      ask = `<div class="confirm" data-update>
+          <p class="riskbox ${esc(it.risk)}"><b>${it.risk === "high" ? "⚠️ " : ""}${esc(RISK[it.risk] || "")}.</b> ${esc(it.risk_why)}</p>
+          <p>Ignore this version? You won't get alerts for it. When a newer version comes out, you'll be asked again.</p>
+          <label class="lbl">Why? (needed)
+            <select><option value="">Pick a reason…</option><optgroup label="It would cause a problem (score not lowered)">${BREAKING_REASONS.map((x) => `<option>${esc(x)}</option>`).join("")}</optgroup>
+              <optgroup label="Any other reason (still counts)">${UPDATE_REASONS.map((x) => `<option>${esc(x)}</option>`).join("")}</optgroup></select></label>
+          <label class="lbl">Note (needed for "Other")
+            <textarea rows="2" maxlength="500" placeholder="For example: drops Bluetooth connections, see issue #494"></textarea></label>
+          <p class="need" role="alert"></p>
+          <button class="fix" data-act="ignore" data-id="${ref}">Yes, ignore it</button> <button class="link" data-act="cancel">Cancel</button></div>`;
+    }
+    return `<li class="upd ${it.ignored ? "ignored" : ""}"><div><b>${esc(it.text)}</b> ${notes}</div><div class="small">${risk} ${esc(it.risk_why)}</div>${why}
+      ${error ? `<div class="need">Last try failed: ${esc(error)}</div>` : ""}<div class="actions">${buttons}</div>${ask}</li>`;
+  }
+
   _row(r) {
     const ic = ICON[r.accepted ? "accepted" : r.status] || ICON.unknown;
     const open = this._open.has(r.id) || this._confirming === r.id;
@@ -327,7 +441,7 @@ class SecurityCheckerPanel extends HTMLElement {
     } else if (r.fix === "confirm") {
       action = `<button class="secondary" data-act="toggle" data-id="${r.id}">${open ? "Hide steps" : "Walk me through it"}</button>`;
     } else if (r.fix === "guide") {
-      action = `<button class="secondary" data-act="toggle" data-id="${r.id}">${open ? "Hide steps" : "How to fix"}</button>`;
+      action = `<button class="secondary" data-act="toggle" data-id="${r.id}">${r.id === "updates" ? (open ? "Hide updates" : "Show updates") : open ? "Hide steps" : "How to fix"}</button>`;
     } else if (r.details?.length || r.guide?.length || r.items?.length) {
       action = `<button class="link" data-act="toggle" data-id="${r.id}">${open ? "Less" : "More"}</button>`;
     }
@@ -338,18 +452,19 @@ class SecurityCheckerPanel extends HTMLElement {
         const ref = `${r.id}#${i}`;
         const busyIt = this._busy === `ignore:${ref}`;
         const why = it.ignored && it.why ? `<div class="why">📝 ${esc(it.why.reason || "No reason given")}${it.why.note ? `: ${esc(it.why.note)}` : ""}${it.why.date ? ` <span class="small">(${esc(it.why.date)})</span>` : ""}</div>` : "";
-        const btn = it.ignored
+        if (it.update) return this._updateItem(it, ref, why);
+        const btn = it.locked ? "" : it.ignored
           ? `<span class="tag ${it.why?.reason === NOT_AFFECTED ? "acc" : ""}">${it.why?.reason === NOT_AFFECTED ? "Accepted · counts as passed" : "Ignored · no alerts, stays red"}</span> <button class="link" data-act="unignore" data-id="${ref}" ${busyIt ? "disabled" : ""}>Stop ignoring</button>`
           : `<button class="link" data-act="ask-ignore" data-id="${ref}">Ignore</button>`;
         const ask = this._confirming === `ignore:${ref}` ? `<div class="confirm">
-            <p>Ignore this one? It stays red here, but you won't get alerts or a Repairs notice for it. If the integration, library or Home Assistant updates, it counts as new and alerts again.</p>
+            <p>Ignore this one? It stays red here, but you won't get alerts or a Repairs notice for it. If it changes or updates, it counts as new and alerts again.</p>
             <p>Pick <b>${esc(NOT_AFFECTED)}</b> only if you've checked it isn't a risk to you: then it counts as passed (grey tick) and stops pulling your score down. Any other reason keeps it red.</p>
             <label class="lbl">Why?
               <select>${IGNORE_REASONS.map((x) => `<option>${esc(x)}</option>`).join("")}</select></label>
             <label class="lbl">Note (optional, a reminder for later)
               <textarea rows="2" maxlength="500" placeholder="For example: only used for Bluetooth pairing, author knows (issue #494)"></textarea></label>
             <button class="fix" data-act="ignore" data-id="${ref}">Yes, ignore it</button> <button class="link" data-act="cancel">Cancel</button></div>` : "";
-        return `<li class="${it.ignored ? "ignored" : ""}">${esc(it.text)} ${btn}${why}${ask}</li>`;
+        return `<li class="${it.ignored ? "ignored" : ""}">${it.risk ? `<span class="tag risk ${esc(it.risk)}">${esc(riskLabel(it))}</span> ` : ""}${esc(it.text)}${it.risk_why ? `. ${esc(it.risk_why)}` : ""} ${btn}${why}${ask}</li>`;
       }).join("")}</ul>` : "";
       const details = (r.details?.length ? `<ul class="details">${r.details.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : "") + items;
       const steps = r.guide?.length && r.status !== "pass" ? `<ol class="steps">${r.guide.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : "";
@@ -388,7 +503,7 @@ class SecurityCheckerPanel extends HTMLElement {
     cats.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     return cats.map((name) => {
       const rows = d.results.filter((r) => r.category === name);
-      const scored = rows.filter((r) => ["pass", "fail", "warn", "manual"].includes(r.status));
+      const scored = rows.filter((r) => ["pass", "fail", "warn", "manual"].includes(r.status) && !r.unscored);
       const pass = scored.filter((r) => r.status === "pass").length;
       return {
         name,
@@ -511,12 +626,12 @@ class SecurityCheckerPanel extends HTMLElement {
     const chip = (id, label) => `<button class="chip ${this._filter === id ? "sel" : ""}" data-act="filter" data-id="${id}">${label}</button>`;
     const ignored = [];
     d.results.forEach((r) => (r.items || []).forEach((it, i) => { if (it.ignored) ignored.push({ r, it, ref: `${r.id}#${i}` }); }));
-    const notes = `<section><h3>Ignored findings <span class="hsmall">${ignored.length} ignored · none of them alert · "${esc(NOT_AFFECTED)}" counts as passed, the rest stay red</span></h3>
-      ${ignored.length ? ignored.map(({ r, it, ref }) => `<div class="row"><div class="icon ${it.why?.reason === NOT_AFFECTED ? "accepted" : "fail"}">${it.why?.reason === NOT_AFFECTED ? "✓" : "📝"}</div><div class="main">
+    const notes = `<section><h3>Ignored findings <span class="hsmall">${ignored.length} ignored · none of them alert</span></h3>
+      ${ignored.length ? ignored.map(({ r, it, ref }) => `<div class="row"><div class="icon ${effect(it)[1] ? "accepted" : "fail"}">${effect(it)[1] ? "✓" : "📝"}</div><div class="main">
           <div class="title">${esc(it.why?.reason || "No reason given")}</div>
           <div class="summary">${esc(it.text)}</div>
           ${it.why?.note ? `<div class="why">Note: ${esc(it.why.note)}</div>` : ""}
-          <div class="small">Ignored ${esc(it.why?.date || "")} · from "${esc(r.title)}" · ${it.why?.reason === NOT_AFFECTED ? "counts as passed" : "stays red"} · alerts again after an update</div></div>
+          <div class="small">Ignored ${esc(it.why?.date || "")} · from "${esc(r.title)}" · ${it.risk ? `${esc(riskLabel(it))} · ` : ""}${effect(it)[0]} · asks again if it changes or updates</div></div>
           <div class="act"><button class="link" data-act="unignore" data-id="${ref}" ${this._busy === `ignore:${ref}` ? "disabled" : ""}>Stop ignoring</button></div></div>`).join("")
         : `<div class="empty pad16">Nothing ignored. Use Ignore on a finding in the Checks tab, with a reason and a note as a reminder.</div>`}</section>`;
     return `
@@ -632,6 +747,11 @@ code{background:var(--secondary-background-color);padding:1px 4px;border-radius:
 .tag.net{background:#f4511e;color:#fff}
 .items li{margin:4px 0}.items li.ignored{opacity:.8}
 .items .tag{white-space:nowrap}
+.items li.upd{list-style:none;margin:0 0 0 -18px;padding:10px 0;border-bottom:1px solid var(--divider-color)}.items li.upd:last-child{border-bottom:0}
+.upd b{color:var(--primary-text-color)}.upd a{color:var(--primary-color);white-space:nowrap}.upd .actions{align-items:center}
+.tag.risk.medium{background:var(--warning-color,#ffa000);color:#000}.tag.risk.high{background:var(--error-color,#db4437);color:#fff}
+.riskbox{border-left:4px solid var(--divider-color);padding-left:8px}.riskbox.medium{border-color:var(--warning-color,#ffa000)}.riskbox.high{border-color:var(--error-color,#db4437)}
+.need{color:var(--error-color,#db4437);font-size:13px;margin:4px 0}
 .why{font-size:13px;margin-top:2px;color:var(--primary-text-color)}
 .lbl{display:block;margin:6px 0;font-size:13px}.lbl select,.lbl textarea{display:block;width:100%;max-width:520px;margin-top:3px;font:inherit;padding:4px;box-sizing:border-box;border-radius:6px;border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color)}
 .danger{background:var(--error-color,#db4437);color:#fff;margin:4px 4px 4px 0}

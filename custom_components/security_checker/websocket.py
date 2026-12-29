@@ -21,7 +21,7 @@ from .recovery import async_unban, async_unban_all, list_bans
 @callback
 def async_register(hass: HomeAssistant) -> None:
     """Register commands."""
-    for cmd in (ws_results, ws_run, ws_fix, ws_unconfirm, ws_unban, ws_unban_one, ws_bans, ws_lockdown_start, ws_lockdown_end, ws_test_alert, ws_ignore):
+    for cmd in (ws_results, ws_run, ws_fix, ws_unconfirm, ws_unban, ws_unban_one, ws_bans, ws_lockdown_start, ws_lockdown_end, ws_test_alert, ws_ignore, ws_update):
         websocket_api.async_register_command(hass, cmd)
 
 
@@ -46,6 +46,7 @@ def _payload(mgr: Any) -> dict[str, Any]:
         "alerts": mgr.alerts.info() if mgr.alerts else None,
         "activity": mgr.activity.as_list() if mgr.activity else [],
         "router": mgr.router_info(),
+        "updates": mgr.update_status(),
         "help": {cid: {"what": w, "why": y} for cid, (w, y) in HELP.items()},
         "areas": AREAS,
     }
@@ -109,8 +110,26 @@ async def ws_unconfirm(hass: HomeAssistant, connection: websocket_api.ActiveConn
 async def ws_ignore(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     """Ignore (or stop ignoring) one finding."""
     if mgr := _manager(hass, connection, msg["id"]):
-        await mgr.async_ignore(msg["key"], msg["ignore"], msg["reason"], msg["note"])
+        try:
+            await mgr.async_ignore(msg["key"], msg["ignore"], msg["reason"], msg["note"])
+        except HomeAssistantError as err:
+            connection.send_error(msg["id"], "ignore_failed", str(err))
+            return
         connection.send_result(msg["id"], _payload(mgr))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/update", vol.Required("entity_id"): str})
+@websocket_api.async_response
+async def ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Install one waiting update."""
+    if mgr := _manager(hass, connection, msg["id"]):
+        try:
+            message = await mgr.async_start_update(msg["entity_id"], connection.context(msg))
+        except HomeAssistantError as err:
+            connection.send_error(msg["id"], "update_failed", str(err))
+            return
+        connection.send_result(msg["id"], {"message": message, **_payload(mgr)})
 
 
 @websocket_api.require_admin

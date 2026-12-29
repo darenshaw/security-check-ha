@@ -117,6 +117,12 @@
       "plaintext_secrets": {
         "name": "Plain-text passwords"
       },
+      "exposed_files": {
+        "name": "Files open without a login"
+      },
+      "device_updates": {
+        "name": "Switched-off updates"
+      },
       "allowlist_dirs": {
         "name": "Folder access"
       },

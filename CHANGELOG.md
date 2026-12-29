@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.1.0 — 2026-12-29
+
+### Added
+- New check: device updates that are switched off, set to manual, or skipped in
+  Home Assistant, each with a low, medium or high risk label. It also lists
+  devices that can't say whether they're up to date.
+- New check: private files that open without a login. It looks through `www` and
+  any other folder Home Assistant hands out, for backups, databases, logs, keys,
+  config files and camera pictures, and warns if the whole config folder is open.
+
+### Changed
+- Accounts without two-factor login are listed one by one with a risk label. One
+  that only works on your home network can be accepted with a reason, and comes back
+  if it becomes an admin, works from anywhere, or the wrong-password block is off.
+  An account that can log in from anywhere can't be ignored.
+- Each waiting update has its own **Upgrade** and **Ignore** button, replacing
+  "Install updates", which installed everything at once.
+- Ignoring an update needs a reason. A newer version asks again.
+- Ignoring an update because it has a known bug, or would break something, leaves
+  it out of the score. Any other reason still counts.
+- Each update shows whether skipping it is low, medium or high risk, and why.
+- Updates are installed one after another. If one fails, the error shows next to it.
+- Repairs notices list the findings you haven't ignored.
+
+### Fixed
+- Weekly and custom-day backups no longer fail after 3 days. The limit now follows
+  your schedule.
+- Going offline no longer makes old alerts repeat or Repairs notices disappear.
+- The password check now finds names like `wifi_password` and `bot_token`, logins
+  inside addresses, authorization headers and ESPHome keys, in every config folder.
+- Add-ons that share Home Assistant's network are now listed under add-on ports,
+  and each one can be ignored with a reason.
+- The recovery page no longer treats visitors arriving through Home Assistant
+  Cloud, or a remote access add-on, as being on your home network.
+
 ## 1.0.0 — 2026-12-19
 
 First public release, as **Security Check for HA** (it was called Security

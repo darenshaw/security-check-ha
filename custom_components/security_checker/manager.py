@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from ipaddress import ip_interface
 import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -30,6 +31,7 @@ from .const import (
     STALE_TOKEN_DAYS,
     STORAGE_KEY,
     STORAGE_VERSION,
+    UNKNOWN,
     WARN,
 )
 from .activity import log_event
@@ -37,6 +39,9 @@ from .recovery import RecoveryKeys
 
 _LOGGER = logging.getLogger(__name__)
 
+UPDATE_KEY = "updates|"
+# Updates that restart Home Assistant or the whole machine.
+RESTARTS = ("home_assistant_core_update", "home_assistant_operating_system_update")
 # Manual checks that are about the router, so a new router asks for them again.
 ROUTER_CHECKS = ("remote_access", "ipv6", "iot_network")
 
@@ -99,6 +104,9 @@ class SecurityManager:
         self._vulns: Any = None
         self.alerts: Any = None
         self.activity: Any = None
+        self._installing: dict[str, str] = {}  # entity id -> "queued" or "running"
+        self._install_errors: dict[str, str] = {}
+        self._install_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ setup
 
@@ -150,7 +158,7 @@ class SecurityManager:
 
     def score(self) -> int:
         """Percentage of applicable checks that pass."""
-        scored = [r for r in self.results if r.status in (PASS, FAIL, WARN, "manual")]
+        scored = [r for r in self.results if r.status in (PASS, FAIL, WARN, "manual") and not r.unscored]
         if not scored:
             return 0
         return round(100 * sum(r.status == PASS for r in scored) / len(scored))
@@ -175,14 +183,14 @@ class SecurityManager:
                     translation_placeholders={
                         "title": res.title,
                         "summary": res.summary,
-                        "details": "\n".join(f"- {d}" for d in res.details[:15]) or "-",
+                        "details": "\n".join(f"- {d}" for d in res.lines()[:15]) or "-",
                         "steps": "\n".join(f"{i}. {s}" for i, s in enumerate(res.guide, 1)) or "-",
                         "warning": res.fix_warning or "",
                         "panel": f"/{PANEL_URL}",
                     },
                     data={"check_id": res.id},
                 )
-            else:
+            elif res.status != UNKNOWN and not res.incomplete:  # else keep it until we can check again
                 ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     # ------------------------------------------------------------------ confirmations
@@ -304,6 +312,13 @@ class SecurityManager:
     async def async_ignore(self, key: str, ignore: bool = True, reason: str = "", note: str = "") -> None:
         """Ignore (or stop ignoring) one finding, then refresh the results."""
         ignored = self._data.setdefault("ignored", {})
+        if ignore and any(i.get("locked") for r in self.results for i in r.items if i["key"] == key):
+            raise HomeAssistantError("This one can't be ignored, because it's a real way in from outside.")
+        if ignore and key.startswith(UPDATE_KEY):
+            if not reason.strip():
+                raise HomeAssistantError("Pick a reason for ignoring this update.")
+            if reason.strip() == "Other" and not note.strip():
+                raise HomeAssistantError("Add a note saying why you're ignoring this update.")
         if ignore:
             text = next((i["text"] for r in self.results for i in r.items if i["key"] == key), "")
             ignored[key] = {
@@ -403,20 +418,87 @@ class SecurityManager:
         """Fetch slow data once per run."""
         self._cache["users"] = await self.hass.auth.async_get_users()
 
-    def pending_updates(self) -> list[tuple[str, str, str, str]]:
-        """Update entities that are on."""
+    def pending_updates(self) -> list[dict[str, Any]]:
+        """Every waiting update, including device firmware."""
+        from homeassistant.components.update import UpdateEntityFeature  # noqa: PLC0415
+
         out = []
+        registry = er.async_get(self.hass)
         for state in self.hass.states.async_all("update"):
-            if state.state == "on" and not state.attributes.get("skipped_version") == state.attributes.get("latest_version"):
-                out.append(
-                    (
-                        state.entity_id,
-                        state.attributes.get("title") or state.name,
-                        state.attributes.get("installed_version") or "?",
-                        state.attributes.get("latest_version") or "?",
-                    )
-                )
+            attrs = state.attributes
+            latest = attrs.get("latest_version")
+            if state.state != "on" or attrs.get("skipped_version") == latest:
+                continue
+            features = attrs.get("supported_features", 0)
+            url = str(attrs.get("release_url") or "")
+            entry = registry.async_get(state.entity_id)
+            out.append(
+                {
+                    # The version is in the key, so a newer update counts as new.
+                    "key": f"{UPDATE_KEY}{state.entity_id}|{latest}",
+                    "entity_id": state.entity_id,
+                    "name": attrs.get("title") or state.name,
+                    "current": attrs.get("installed_version") or "?",
+                    "latest": latest or "?",
+                    "can_install": bool(features & UpdateEntityFeature.INSTALL),
+                    "backup": bool(features & UpdateEntityFeature.BACKUP),
+                    "in_progress": bool(attrs.get("in_progress")),
+                    "restarts": state.entity_id.endswith(RESTARTS),
+                    "platform": entry.platform if entry else "",
+                    "summary": str(attrs.get("release_summary") or ""),
+                    "firmware": attrs.get("device_class") == "firmware",
+                    "url": url if url.startswith(("https://", "http://")) else "",
+                }
+            )
         return out
+
+    # ------------------------------------------------------------------ installing updates
+
+    def update_status(self) -> dict[str, Any]:
+        """Updates queued or running, and the ones that failed (for the panel)."""
+        return {"installing": dict(self._installing), "errors": dict(self._install_errors)}
+
+    async def async_start_update(self, entity_id: str, context: Context | None = None) -> str:
+        """Install one update in the background. Several are done one after another."""
+        upd = next((u for u in self.pending_updates() if u["entity_id"] == entity_id), None)
+        if upd is None:
+            raise HomeAssistantError("That update is no longer waiting. Press Run checks to refresh the list.")
+        if not upd["can_install"]:
+            raise HomeAssistantError(f"{upd['name']} can't be updated from Home Assistant.")
+        if entity_id in self._installing or upd["in_progress"]:
+            raise HomeAssistantError(f"{upd['name']} is already being updated.")
+        waiting = bool(self._installing)
+        self._installing[entity_id] = "queued"
+        self._install_errors.pop(entity_id, None)
+        self.hass.async_create_background_task(
+            self._async_install(upd, context), f"{DOMAIN} update {entity_id}"
+        )
+        return (
+            f"{upd['name']} is in the queue. It starts when the update before it finishes."
+            if waiting
+            else f"Updating {upd['name']} to {upd['latest']}."
+        )
+
+    async def _async_install(self, upd: dict[str, Any], context: Context | None) -> None:
+        """Install one update, then refresh the results."""
+        entity_id, name = upd["entity_id"], upd["name"]
+        try:
+            async with self._install_lock:
+                self._installing[entity_id] = "running"
+                data: dict[str, Any] = {"entity_id": entity_id}
+                if upd["backup"]:
+                    data["backup"] = True
+                log_event(self.hass, "fix", f"Updating {name}: {upd['current']} -> {upd['latest']}")
+                await self.hass.services.async_call("update", "install", data, blocking=True, context=context)
+        except Exception as err:  # noqa: BLE001 - shown next to the update
+            _LOGGER.warning("Update of %s failed: %s", entity_id, err)
+            self._install_errors[entity_id] = str(err) or type(err).__name__
+            log_event(self.hass, "fix", f"Updating {name} failed: {err}")
+        finally:
+            self._installing.pop(entity_id, None)
+        while self.running:  # a check run that started earlier would show old versions
+            await asyncio.sleep(0.5)
+        await self.async_run()
 
     def cloud_logged_in(self) -> bool:
         """Is Home Assistant Cloud logged in."""
@@ -489,6 +571,7 @@ class SecurityManager:
                         "state": str(info.state),
                         "protected": info.protected,
                         "network": info.network,
+                        "host_network": bool(info.host_network),
                         "options": info.options,
                     }
                 )
@@ -569,6 +652,7 @@ class SecurityManager:
             "agents": agents,
             "protected": protected,
             "has_password": bool(password),
+            "days": [str(d) for d in data.schedule.days] if str(data.schedule.recurrence) == "custom_days" else [],
             "schedule": str(data.schedule.recurrence) if agents else None,
             "last_completed": data.last_completed_automatic_backup,
         }

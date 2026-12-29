@@ -12,7 +12,7 @@ AREAS = {
 # check id -> (what it checks, why it matters)
 HELP: dict[str, tuple[str, str]] = {
     "mfa": (
-        "Whether every user account has an authenticator app code on top of the password.",
+        "Whether every user account has an authenticator app code on top of the password. An account that only works on your home network can be accepted with a reason; one that works from anywhere can't.",
         "A stolen or guessed password alone can't get in. This is the single biggest protection for a home that's reachable from outside.",
     ),
     "admins": (
@@ -60,15 +60,19 @@ HELP: dict[str, tuple[str, str]] = {
         "Anyone who gets into one of these accounts can often control your devices or read your backups without touching Home Assistant.",
     ),
     "updates": (
-        "Updates waiting for Home Assistant, the operating system, add-ons and HACS.",
+        "Updates waiting for Home Assistant, the operating system, add-ons, HACS and your devices. Each one has its own Upgrade and Ignore button.",
         "Most security fixes arrive as updates. Staying current closes holes before they are widely used.",
+    ),
+    "device_updates": (
+        "Update sensors that are switched off, automatic update switches that are off, and updates someone pressed Skip on. It also lists devices that can't say whether they're up to date.",
+        "Home Assistant only tells you about updates it's allowed to see. A device with updates switched off can sit with a known hole for years and still look fine.",
     ),
     "addon_protection": (
         "That every add-on runs with protection mode on.",
         "Protection mode keeps an add-on in its box. Without it, a bad or buggy add-on can control the whole machine.",
     ),
     "addon_ports": (
-        "Add-ons that open their own ports on your network.",
+        "Add-ons that open their own ports on your network, or share Home Assistant's network.",
         "Each open port is another way in that skips Home Assistant's login. Most add-ons work fine through the sidebar instead.",
     ),
     "supervisor_health": (
@@ -100,8 +104,12 @@ HELP: dict[str, tuple[str, str]] = {
         "Backups contain every password and token in your setup. Unencrypted copies in the cloud or on a USB stick can be read by anyone who gets them.",
     ),
     "plaintext_secrets": (
-        "Passwords, tokens and keys written straight into YAML files instead of secrets.yaml.",
+        "Passwords, tokens, keys and camera logins written straight into YAML files, ESPHome included, instead of secrets.yaml.",
         "Config files get shared, copied into Git and pasted into forums. secrets.yaml keeps the sensitive parts in one place.",
+    ),
+    "exposed_files": (
+        "Files in folders Home Assistant hands out without a login, such as www: backups, databases, logs, keys, config files and camera pictures. It also checks that your main config folder isn't open.",
+        "A backup or passwords file in one of these folders can be opened by anyone who can reach your Home Assistant and guesses its name.",
     ),
     "allowlist_dirs": (
         "Which folders integrations are allowed to read and send.",

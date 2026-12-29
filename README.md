@@ -23,8 +23,12 @@ Nothing changes unless you press a button.
 - **Over 20 checks in four areas**: accounts and logins, remote access and network,
   updates and add-ons, and backups and config. Each area gets its own % gauge.
 - **One-press fixes** where it's safe: revoke abandoned access tokens, encrypt
-  backups, turn add-on protection back on, install updates (with a backup first),
-  and create a recovery key.
+  backups, turn add-on protection back on, and create a recovery key.
+- **Updates one at a time**: each waiting update, device firmware included, has
+  its own **Upgrade** and **Ignore** button. Ignoring needs a reason, such as a
+  known bug, and a newer version asks again. Holding one back because it would
+  break something doesn't lower your score; any other reason still counts. Each
+  one shows whether skipping it is low, medium or high risk, and why.
 - **Walkthroughs that fit your setup.** During setup you say how you reach Home
   Assistant from outside: home only, Nabu Casa, Homeway, a VPN, router port
   forwarding or a reverse proxy. The router steps change to match. Port
@@ -76,9 +80,11 @@ Nothing changes unless you press a button.
 | Remote access | Internet address uses HTTPS | Walkthrough |
 | Remote access | Trusted proxies, CORS and framing not wide open | Walkthrough |
 | Remote access | Public IPv6 address blocked by the router | Walkthrough + confirm |
+| Remote access | No private files open without a login (`www` and similar) | Walkthrough |
 | Remote access | Smart gadgets on their own network | Walkthrough + confirm |
 | Remote access | Two-factor login on linked cloud accounts | Walkthrough + confirm |
-| Updates | Core, OS, Supervisor, add-ons and HACS up to date | **One-press install** (backup first) |
+| Updates | Core, OS, Supervisor, add-ons, HACS and devices up to date | **Upgrade or ignore each one** (backup first where supported) |
+| Updates | Device updates switched off, set to manual or skipped | Walkthrough, or ignore with a reason |
 | Updates | Published advisories for your Home Assistant versions | Update |
 | Updates | Known holes in custom integration libraries | Update, or ignore with a reason |
 | Updates | Custom integration projects removed, archived or abandoned | Replace, or ignore with a reason |

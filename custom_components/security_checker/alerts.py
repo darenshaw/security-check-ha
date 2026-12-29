@@ -13,7 +13,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_ALERT_BANS, CONF_ALERT_CHECKS, CONF_NOTIFY, DOMAIN, FAIL, PANEL_URL
+from .const import CONF_ALERT_BANS, CONF_ALERT_CHECKS, CONF_NOTIFY, DOMAIN, FAIL, PANEL_URL, UNKNOWN
 from .activity import log_event
 from .recovery import _ban_state, _describe_ip
 
@@ -116,6 +116,12 @@ class Alerts:
 
     # ---------------------------------------------------------------- checks
 
+    def _offline(self, key: str) -> bool:
+        """Whether the device behind an update finding can't be read right now."""
+        parts = key.split("|")
+        state = self.hass.states.get(parts[1]) if len(parts) == 3 else None
+        return len(parts) == 3 and (state is None or state.state in ("unavailable", "unknown"))
+
     async def async_results_changed(self) -> None:
         """Alert for checks that newly failed, or gained a finding you haven't ignored.
 
@@ -125,13 +131,20 @@ class Alerts:
         state: dict[str, list[str]] = {}
         new: list[tuple[Any, list[dict[str, Any]]]] = []
         for res in self.mgr.results:
+            before = self._alerted.get(res.id)
+            if before and (res.status == UNKNOWN or res.incomplete):
+                # Offline or not readable: remember what was alerted, so it isn't sent twice.
+                state[res.id] = list(before)
+            elif before and res.id == "updates" and (kept := [k for k in before if self._offline(k)]):
+                state[res.id] = kept  # that device can't say whether it's updated, so don't alert twice
             if res.status != FAIL:
                 continue  # recovered checks are forgotten, so they alert again if they break again
             active = [i for i in res.items if not i["ignored"]]
             keys = [i["key"] for i in active] if res.items else ["_check"]
-            state[res.id] = keys
+            state[res.id] = list(dict.fromkeys([*state.get(res.id, []), *keys]))
             prev = self._alerted.get(res.id)
-            if prev is not None and "*" in prev:
+            # "_check": stored before this check listed its findings one by one.
+            if prev is not None and ("*" in prev or (res.items and "_check" in prev)):
                 continue
             fresh = [k for k in keys if prev is None or k not in prev]
             if fresh:

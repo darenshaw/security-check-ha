@@ -18,6 +18,7 @@ MFA = [
     "Scan the QR code with the app, type in the 6-digit code it shows and press Submit.",
     "Stay logged in. Open a private browser window and log in again to prove the code works before you close anything.",
     "Log in as every other person with an account and repeat. Then create a recovery key on the Security panel, in case a phone is lost.",
+    "For a wall panel or shared screen, two-factor login can be a nuisance. Under Settings > People > Users, make the account local network only and not an admin, give it a long password, then press Ignore and say why.",
 ]
 
 LOGIN_BAN = [
@@ -52,6 +53,7 @@ SSH = [
 ADDON_PORTS = [
     "Open each add-on listed above under Settings > Add-ons > (add-on) > Configuration > Network.",
     "If you only use the add-on from inside Home Assistant, clear the port box so it is only reachable through Home Assistant.",
+    "Add-ons that share Home Assistant's network have no port box to clear. Many need it to find devices. If you need the add-on, press Ignore and say why.",
     "Uninstall add-ons you no longer use.",
 ]
 
@@ -64,7 +66,7 @@ TRUSTED_NETWORKS = [
 
 ALLOWLIST = [
     "Open configuration.yaml and find homeassistant: allowlist_external_dirs.",
-    "Replace broad folders such as / or /config with only the folders integrations really need, for example /config/www or /media.",
+    "Replace broad folders such as / or /config with only the folders integrations really need, for example /media. Files in /config/www can be opened without a login, so avoid it for camera pictures.",
     "Check the configuration under Developer tools > YAML, then restart.",
 ]
 
@@ -81,11 +83,22 @@ EXTERNAL_URL_HTTPS = [
     "If you forward a port on your router, set up a certificate first (see the router walkthrough on this panel). Never expose plain http:// to the internet.",
 ]
 
+EXPOSED_FILES = [
+    "Anything in the www folder can be opened at /local/ without a login. Only keep things there that you'd be happy for a stranger to see.",
+    "Move each private file out of www using File editor or the Samba share. Pictures and videos can go in /media, which needs a login.",
+    "If something still needs the file, update the card or automation that uses it.",
+    "If a file held a password, token or key, change that password too. Moving the file doesn't undo it being seen.",
+    "If your whole config folder is open, find the integration that opened it and remove it, then restart Home Assistant.",
+    "If a file is meant to be public, press Ignore and say why.",
+]
+
 PLAINTEXT_SECRETS = [
     "Open secrets.yaml in your config folder (create it if it does not exist).",
     "Move each password, token or API key shown above into it, for example: wifi_password: MySecret",
     "In the original file, replace the value with !secret wifi_password",
     "Check the configuration under Developer tools > YAML, then restart.",
+    "ESPHome has its own secrets.yaml in the esphome folder, so put ESPHome passwords there.",
+    "If the login is part of an address, move the whole address into secrets.yaml.",
     "If the config is in Git, make sure secrets.yaml is in .gitignore.",
 ]
 
@@ -177,6 +190,19 @@ def remote_access_guide(mode: str) -> list[str]:
         ]
     return steps
 
+
+DEVICE_UPDATES = [
+    "Update sensor off: open the device under Settings > Devices & services, find the update sensor under Diagnostic or Configuration, open its settings and turn on Enabled.",
+    "Automatic updates off: turn the switch on from the device's page. If you'd rather choose when to update, press Ignore and say why.",
+    "Skipped update: open the update from Settings > Updates > the menu > Show skipped updates, then install it or clear the skip.",
+    "For devices that don't report updates, check the maker's own app every few months.",
+]
+
+UPDATES = [
+    "Read the release notes first, and look for breaking changes or known problems.",
+    "On the Security Check page, press Upgrade next to the update you want. Only that one is installed.",
+    "Not ready for it? Press Ignore and pick a reason. You'll be asked again when a newer version comes out.",
+]
 
 HA_ADVISORIES = [
     "Open Settings > System > Updates and install the Home Assistant Core update.",
