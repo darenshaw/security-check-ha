@@ -6,7 +6,7 @@ from datetime import timedelta
 from typing import Final
 
 DOMAIN: Final = "security_checker"
-VERSION: Final = "1.2.0"
+VERSION: Final = "1.2.1"
 
 CONF_REMOTE_ACCESS: Final = "remote_access"
 CONF_RECOVERY_REMOTE: Final = "recovery_allow_remote"
@@ -31,6 +31,7 @@ REMOTE_OPTIONS: Final = [
 ]
 
 SCAN_INTERVAL: Final = timedelta(hours=6)
+UPDATE_RECHECK_DELAY: Final = 60  # seconds after an update appears, is installed or is skipped
 STALE_TOKEN_DAYS: Final = 90
 MANUAL_CONFIRM_VALID_DAYS: Final = 180
 

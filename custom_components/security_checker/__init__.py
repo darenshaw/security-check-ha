@@ -18,6 +18,7 @@ from .activity import ActivityLog
 from .alerts import Alerts
 from .lockdown import Lockdown
 from .manager import SecurityManager
+from .watcher import UpdateWatcher
 from .recovery import RecoverShortcutView, RecoveryKeys, RecoveryView
 
 DATA_KEYS = f"{DOMAIN}_keys"
@@ -81,6 +82,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SecurityConfigEntry) -> 
     # First run shortly after start-up, so every integration has loaded.
     entry.async_on_unload(async_call_later(hass, 30, _run))
     entry.async_on_unload(async_track_time_interval(hass, _run, SCAN_INTERVAL))
+    entry.async_on_unload(UpdateWatcher(hass, manager).async_start())
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     return True
 

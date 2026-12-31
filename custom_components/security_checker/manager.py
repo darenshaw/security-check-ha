@@ -152,6 +152,28 @@ class SecurityManager:
                 _LOGGER.exception("Security alerts failed")
         return results
 
+    async def async_refresh(self) -> None:
+        """Run the checks with fresh data, even if an earlier run is still going."""
+        while self.running:  # that one may have read the old state already
+            await asyncio.sleep(0.5)
+        await self.async_run()
+
+    def updates_changed(self) -> bool:
+        """Whether the waiting updates differ from the ones last reported."""
+        res = self.result("updates")
+        if res is None:
+            return False  # not checked yet; the first run is on its way
+        known = {i["key"] for i in res.items}
+        now = {u["key"] for u in self.pending_updates()}
+        # A device that's offline can't say whether it was updated, so keep what we had.
+        gone = {k for k in known - now if not self._update_offline(k)}
+        return bool(gone or now - known)
+
+    def _update_offline(self, key: str) -> bool:
+        parts = key.split("|")
+        state = self.hass.states.get(parts[1]) if len(parts) == 3 else None
+        return state is not None and state.state in ("unavailable", "unknown")
+
     def result(self, check_id: str) -> CheckResult | None:
         """Return the latest result for a check."""
         return next((r for r in self.results if r.id == check_id), None)
@@ -179,7 +201,11 @@ class SecurityManager:
                     severity=ir.IssueSeverity.CRITICAL
                     if res.severity == "critical"
                     else ir.IssueSeverity.ERROR,
-                    translation_key="auto_fix" if res.fix == FIX_AUTO else "guided_fix",
+                    translation_key="updates"
+                    if res.id == "updates"
+                    else "auto_fix"
+                    if res.fix == FIX_AUTO
+                    else "guided_fix",
                     translation_placeholders={
                         "title": res.title,
                         "summary": res.summary,
@@ -333,7 +359,7 @@ class SecurityManager:
             old = ignored.pop(key, None)
             log_event(self.hass, "ignore", f"Stopped ignoring: {(old or {}).get('text') or key}")
         await self._store.async_save(self._data)
-        await self.async_run()
+        await self.async_refresh()
 
     # ------------------------------------------------------------------ fixes
 
@@ -508,9 +534,7 @@ class SecurityManager:
             log_event(self.hass, "fix", f"Updating {name} failed: {err}")
         finally:
             self._installing.pop(entity_id, None)
-        while self.running:  # a check run that started earlier would show old versions
-            await asyncio.sleep(0.5)
-        await self.async_run()
+        await self.async_refresh()
 
     def cloud_logged_in(self) -> bool:
         """Is Home Assistant Cloud logged in."""

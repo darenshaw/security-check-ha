@@ -156,7 +156,7 @@
           "fixed": "Done. {message}",
           "fix_failed": "The fix did not work: {error}",
           "gone": "This problem is no longer reported.",
-          "manual_steps": "{summary}\n\n{details}\n\nHow to fix it:\n{steps}\n\nThe Security panel in the sidebar re-checks every 6 hours, or press Run checks there."
+          "manual_steps": "{summary}\n\n{details}\n\nHow to fix it:\n{steps}\n\nThe buttons are on the [Security Check page]({panel}). It re-checks every 6 hours, or press Run checks there."
         }
       }
     },
@@ -173,7 +173,37 @@
           "fixed": "Done. {message}",
           "fix_failed": "The fix did not work: {error}",
           "gone": "This problem is no longer reported.",
-          "manual_steps": "{summary}\n\n{details}\n\nHow to fix it:\n{steps}\n\nThe Security panel in the sidebar re-checks every 6 hours, or press Run checks there."
+          "manual_steps": "{summary}\n\n{details}\n\nHow to fix it:\n{steps}\n\nThe buttons are on the [Security Check page]({panel}). It re-checks every 6 hours, or press Run checks there."
+        }
+      }
+    },
+    "updates": {
+      "title": "Security: {title}",
+      "fix_flow": {
+        "step": {
+          "ignore": {
+            "title": "Updates are waiting",
+            "description": "{details}\n\n**To install one**, open the [Security Check page]({panel}) and press Upgrade. This notice clears by itself about a minute after it's installed.\n\n**To ignore one**, pick it below with a reason. You'll be asked again when a newer version comes out.",
+            "data": {
+              "update": "Update to ignore",
+              "reason": "Why?",
+              "note": "Note"
+            },
+            "data_description": {
+              "note": "Only needed for Other. For example: drops Bluetooth connections, see issue 494."
+            },
+            "submit": "Ignore this update"
+          }
+        },
+        "error": {
+          "note_needed": "Add a note saying why.",
+          "list_changed": "That update is no longer waiting. Check the list and pick again."
+        },
+        "abort": {
+          "ignored": "Ignored: {update}. You'll be asked again when a newer version comes out.",
+          "ignored_more": "Ignored: {update}. You'll be asked again when a newer version comes out.\n\nStill waiting: {count}. Open this notice again to deal with the next one.",
+          "gone": "Nothing is waiting any more, so this notice will clear.",
+          "fix_failed": "That didn't work: {error}"
         }
       }
     }

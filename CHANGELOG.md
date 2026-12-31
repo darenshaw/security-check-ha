@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.1 — 2027-01-01
+
+### Added
+- Ignore an update, with a reason, straight from its notice in Settings > Repairs.
+  The notice also shows how risky each one is to skip.
+
+### Fixed
+- The "Updates are waiting" notice stayed for up to 6 hours after an update was
+  installed outside the Security Check page. Checks now run again about a minute
+  after an update appears, is installed or is skipped.
+- Ignoring something while a check was already running could leave its notice showing.
+- Other notices now link to the Security Check page, where their buttons are.
+
 ## 1.2.0 — 2026-12-29
 
 ### Added

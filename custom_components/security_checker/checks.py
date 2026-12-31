@@ -96,6 +96,7 @@ NOT_AFFECTED = "Doesn't affect my setup"
 # Reasons to hold back an update because installing it would do harm. These don't
 # lower the score; every other reason does. Keep in step with the panel.
 BREAKING_REASONS = ("Known bug in this update", "It would break something I use")
+UPDATE_REASONS = ("Waiting to see how others get on", "I'll do it later", NOT_AFFECTED, "Other")
 
 
 def _is_accepted(item: dict[str, Any]) -> bool:

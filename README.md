@@ -97,8 +97,8 @@ Nothing changes unless you press a button.
 | Config | No plain-text passwords in YAML | Walkthrough |
 | Config | allowlist_external_dirs not too broad | Walkthrough |
 
-Checks run 30 seconds after start-up, every 6 hours, and whenever you press
-**Run checks**.
+Checks run 30 seconds after start-up, every 6 hours, about a minute after an update
+appears or is installed, and whenever you press **Run checks**.
 
 ## Install
 
@@ -119,6 +119,7 @@ checks need Home Assistant OS or Supervised. On other installs they show as
 
 - **Security Check** in the sidebar (admins only).
 - **Settings > Repairs**: critical and high failures appear there too, with a Fix button.
+  Waiting updates can be ignored there, with a reason.
 - Entities: a **Security score** sensor and one problem `binary_sensor` per check,
   for your own automations and dashboards.
 

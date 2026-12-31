@@ -30,7 +30,7 @@ const IGNORE_REASONS = [
   "Other",
 ];
 
-// These don't lower the score. Keep in step with BREAKING_REASONS in checks.py.
+// These don't lower the score. Keep both lists in step with checks.py.
 const BREAKING_REASONS = ["Known bug in this update", "It would break something I use"];
 const UPDATE_REASONS = [
   "Waiting to see how others get on",
